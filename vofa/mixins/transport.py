@@ -15,6 +15,13 @@ from ..transport import UdpTransport
 from ..settings import save_setting
 from ..format_cmd import format_command_help, is_format_command, parse_format_command
 
+RX_DISPLAY_MODES = ("abc", "hex", "justfloat")
+RX_DISPLAY_LABELS = {
+    "abc": "Abc",
+    "hex": "Hex",
+    "justfloat": "JustFloat",
+}
+
 
 class TransportMixin:
     def on_engine_changed(self, name: str) -> None:
@@ -39,6 +46,7 @@ class TransportMixin:
         self._sync_demo_channel_names()
         if name == "模拟模式":
             self.demo_enabled = False
+            self.set_rx_display_mode("justfloat", announce=False)
             self._set_link_state(False)
             self.mode_tag.setText("● 模拟模式")
             self.mode_tag.setProperty("simRunning", False)
@@ -393,29 +401,32 @@ class TransportMixin:
             )
 
     def _sync_rx_mode_ui(self) -> None:
-        self._syncing_rx_mode = True
-        self.rx_mode_btn.setChecked(self.rx_hex_mode)
-        self.rx_mode_btn.setText("Hex" if self.rx_hex_mode else "Abc")
+        mode = getattr(self, "rx_display_mode", "hex")
+        label = RX_DISPLAY_LABELS[mode]
+        next_mode = RX_DISPLAY_MODES[
+            (RX_DISPLAY_MODES.index(mode) + 1) % len(RX_DISPLAY_MODES)
+        ]
+        self.rx_mode_btn.setText(label)
         self.rx_mode_btn.setToolTip(
-            "接收显示：Hex（点击切换为 Abc）"
-            if self.rx_hex_mode
-            else "接收显示：Abc（点击切换为 Hex）"
+            f"接收显示：{label}（点击切换为 {RX_DISPLAY_LABELS[next_mode]}）"
         )
-        self._syncing_rx_mode = False
 
-    def on_rx_mode_toggled(self, checked: bool) -> None:
-        if getattr(self, "_syncing_rx_mode", False):
+    def cycle_rx_mode(self) -> None:
+        mode = getattr(self, "rx_display_mode", "hex")
+        index = RX_DISPLAY_MODES.index(mode)
+        self.set_rx_display_mode(
+            RX_DISPLAY_MODES[(index + 1) % len(RX_DISPLAY_MODES)]
+        )
+
+    def set_rx_display_mode(self, mode: str, announce: bool = True) -> None:
+        if mode not in RX_DISPLAY_MODES:
             return
-        self.set_rx_hex_mode(checked)
-
-    def set_rx_hex_mode(self, enabled: bool) -> None:
-        enabled = bool(enabled)
-        changed = enabled != self.rx_hex_mode
-        self.rx_hex_mode = enabled
+        changed = mode != getattr(self, "rx_display_mode", None)
+        self.rx_display_mode = mode
         self._sync_rx_mode_ui()
-        if changed:
+        if changed and announce:
             self.statusBar().showMessage(
-                "接收显示：Hex 原始字节" if enabled else "接收显示：Abc 文本", 2000
+                f"接收显示：{RX_DISPLAY_LABELS[mode]}", 2000
             )
 
     def set_encoding(self, label: str, codec: str) -> None:

@@ -227,62 +227,56 @@ QPushButton#green:hover {
     background: #099b6e;
 }
 QPushButton#topAction {
-    border-radius: 18px;
+    border-radius: 7px;
     font-family: "Microsoft YaHei UI";
     font-size: 14px;
-    font-weight: 800;
-    padding: 0 14px;
-    color: white;
+    font-weight: 700;
+    padding: 0 12px;
 }
 QPushButton#topAction[action="measure"] {
-    border: 1px solid #6d5ce7;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                stop:0 #a495ff, stop:1 #6d5ce7);
+    border: 1px solid #d9cfff;
+    background: #efebff;
+    color: #6d5ce7;
 }
 QPushButton#topAction[action="measure"]:hover {
-    border-color: #5a4bd8;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                stop:0 #927fff, stop:1 #5a4bd8);
+    border-color: #c6b8ff;
+    background: #e4ddff;
 }
 QPushButton#topAction[action="sim"] {
-    border: 1px solid #2563eb;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                stop:0 #5aa2ff, stop:1 #2563eb);
+    border: 1px solid #cfe0f8;
+    background: #eaf2ff;
+    color: #2d7ef1;
 }
 QPushButton#topAction[action="sim"]:hover {
-    border-color: #1d4ed8;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                stop:0 #458ffb, stop:1 #1d4ed8);
+    border-color: #b9d4ff;
+    background: #dbe8ff;
 }
 QPushButton#topAction[action="sim"][simRunning="true"] {
-    border: 1px solid #059669;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                stop:0 #3ddc97, stop:1 #059669);
+    border: 1px solid #b6e3ce;
+    background: #dff3e9;
+    color: #14855f;
 }
 QPushButton#topAction[action="sim"][simRunning="true"]:hover {
-    border-color: #047857;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                stop:0 #22c98a, stop:1 #047857);
+    border-color: #98d5b9;
+    background: #cdebdc;
 }
 QPushButton#topAction[action="pause"] {
-    border: 1px solid #0e9aa7;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                stop:0 #3fc9d6, stop:1 #0e9aa7);
+    border: 1px solid #b9e1e6;
+    background: #dff2f4;
+    color: #0e8e9b;
 }
 QPushButton#topAction[action="pause"]:hover {
-    border-color: #0b7f8a;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                stop:0 #28b7c5, stop:1 #0b7f8a);
+    border-color: #9bd4da;
+    background: #c9e7ea;
 }
 QPushButton#topAction[action="pause"]:checked {
-    border: 1px solid #0f9d6e;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                stop:0 #38d39f, stop:1 #0f9d6e);
+    border: 1px solid #b6e3ce;
+    background: #dff3e9;
+    color: #14855f;
 }
 QPushButton#topAction[action="pause"]:checked:hover {
-    border-color: #0b7d57;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                stop:0 #22bd8c, stop:1 #0b7d57);
+    border-color: #98d5b9;
+    background: #cdebdc;
 }
 QPushButton#danger {
     color: #c74b5c;
@@ -746,6 +740,21 @@ _DARK_MAP = {
     "#69a2f2": "#007acc",
     "#c6dcff": "#264f78",
     "#fdf3f5": "#2a1a1d",
+    "#efebff": "#2b2740",
+    "#e4ddff": "#352f52",
+    "#d9cfff": "#4a4070",
+    "#c6b8ff": "#5a4d8a",
+    "#eaf2ff": "#1e2b3d",
+    "#dbe8ff": "#263b57",
+    "#b9d4ff": "#3a5c86",
+    "#dff3e9": "#1e362c",
+    "#cdebdc": "#2a4d3e",
+    "#b6e3ce": "#3a6653",
+    "#98d5b9": "#4f8269",
+    "#dff2f4": "#1e3336",
+    "#c9e7ea": "#2a4c50",
+    "#b9e1e6": "#3a6268",
+    "#9bd4da": "#4d7d84",
     # 文字
     "#24374a": "#d4d4d4",
     "#23364b": "#d4d4d4",

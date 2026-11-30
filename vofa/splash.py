@@ -22,7 +22,39 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
-from .icons import app_icon
+
+
+class _SplashMark(QWidget):
+    """自绘的 V 标志：不套白色方块，直接融进启动卡片。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(92, 92)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = self.rect()
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 22))
+        painter.drawEllipse(rect.adjusted(4, 4, 4, 4))
+
+        w, h = rect.width(), rect.height()
+        path = QPainterPath()
+        path.moveTo(w * 0.22, h * 0.18)
+        path.lineTo(w * 0.38, h * 0.18)
+        path.lineTo(w * 0.50, h * 0.55)
+        path.lineTo(w * 0.62, h * 0.18)
+        path.lineTo(w * 0.78, h * 0.18)
+        path.lineTo(w * 0.50, h * 0.86)
+        path.closeSubpath()
+
+        gradient = QLinearGradient(0, 0, 0, h)
+        gradient.setColorAt(0.0, QColor("#8FD0FF"))
+        gradient.setColorAt(0.55, QColor("#2D9BFF"))
+        gradient.setColorAt(1.0, QColor("#0A72D8"))
+        painter.fillPath(path, gradient)
 
 
 class _LoadingBar(QWidget):
@@ -60,7 +92,7 @@ class _LoadingBar(QWidget):
         rect = QRectF(0, 0, self.width(), self.height())
         track = QPainterPath()
         track.addRoundedRect(rect, rect.height() / 2, rect.height() / 2)
-        painter.fillPath(track, QColor("#DCEAF9"))
+        painter.fillPath(track, QColor(255, 255, 255, 54))
 
         width = max(28.0, self.width() * 0.32)
         travel = self.width() + width
@@ -68,7 +100,7 @@ class _LoadingBar(QWidget):
         highlight = QRectF(x, 0, width, rect.height())
         gradient = QLinearGradient(highlight.left(), 0, highlight.right(), 0)
         gradient.setColorAt(0.0, QColor("#0A84E8"))
-        gradient.setColorAt(0.5, QColor("#3FA9FF"))
+        gradient.setColorAt(0.5, QColor("#75C8FF"))
         gradient.setColorAt(1.0, QColor("#0A84E8"))
         pen = QPen()
         pen.setWidthF(0)
@@ -98,25 +130,24 @@ class SplashScreen(QWidget):
         shadow_host.setGeometry(14, 14, 392, 240)
         shadow_host.setStyleSheet(
             "#splashCard {"
-            " background: rgba(255,255,255,232);"
-            " border: none;"
-            " border-radius: 22px;"
+            " background: qlineargradient(x1:0, y1:0, x2:1, y2:1,"
+            " stop:0 #22344C, stop:1 #16243A);"
+            " border: 1px solid rgba(255,255,255,26);"
+            " border-radius: 20px;"
             "}"
         )
         shadow = QGraphicsDropShadowEffect(shadow_host)
-        shadow.setBlurRadius(28)
+        shadow.setBlurRadius(32)
         shadow.setOffset(0, 8)
-        shadow.setColor(QColor(20, 54, 96, 46))
+        shadow.setColor(QColor(8, 18, 34, 90))
         shadow_host.setGraphicsEffect(shadow)
 
         lay = QVBoxLayout(shadow_host)
         lay.setContentsMargins(24, 18, 24, 20)
         lay.setSpacing(0)
 
-        icon_label = QLabel()
-        icon_label.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        icon_label.setPixmap(app_icon().pixmap(104, 104))
-        lay.addWidget(icon_label)
+        mark = _SplashMark(shadow_host)
+        lay.addWidget(mark, 0, Qt.AlignmentFlag.AlignHCenter)
 
         title = QLabel("VOFA+ Flash")
         title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
@@ -124,7 +155,7 @@ class SplashScreen(QWidget):
         title_font.setPointSize(21)
         title_font.setBold(True)
         title.setFont(title_font)
-        title.setStyleSheet("color:#17324F;")
+        title.setStyleSheet("color:#F3F8FF;")
         lay.addSpacing(4)
         lay.addWidget(title)
 
@@ -133,8 +164,8 @@ class SplashScreen(QWidget):
         version_row.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         version_label = QLabel(f"v{version}")
         version_label.setStyleSheet(
-            "color:#5C7189;font-family:Consolas;font-size:12px;"
-            "background:rgba(10,132,232,12);border-radius:9px;padding:2px 10px;"
+            "color:#9CCBFF;font-family:Consolas;font-size:12px;"
+            "background:rgba(120,190,255,28);border-radius:9px;padding:2px 10px;"
         )
         version_row.addWidget(version_label)
         lay.addLayout(version_row)
@@ -161,6 +192,9 @@ class SplashScreen(QWidget):
         self._fade_out.setEasingCurve(QEasingCurve.InCubic)
         self._fade_out.finished.connect(self._on_fade_out_done)
         self._on_done = None
+        self._drag_pos = None
+        self._closing = False
+        self._closed = False
 
     def start(self) -> None:
         self.show()
@@ -170,15 +204,41 @@ class SplashScreen(QWidget):
         self._bar.start()
 
     def finish(self, window: QWidget | None = None, on_done=None) -> None:
+        if self._closing:
+            return
+        self._closing = True
         self._on_done = on_done
+        self._fade_in.stop()
         self._bar.stop()
+        self._fade_out.stop()
         if window is not None:
             window.raise_()
             window.activateWindow()
-        self._fade_out.start()
+        # 重模块导入后事件循环可能很忙，立刻隐藏，避免卡在启动画面
+        self.hide()
+        QTimer.singleShot(0, self._on_fade_out_done)
 
     def _on_fade_out_done(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         self.close()
         if self._on_done is not None:
             callback, self._on_done = self._on_done, None
             QTimer.singleShot(0, callback)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_pos = (
+                event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            )
+            event.accept()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag_pos is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag_pos)
+            event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._drag_pos = None
+        super().mouseReleaseEvent(event)

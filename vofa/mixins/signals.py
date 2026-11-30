@@ -11,6 +11,7 @@ from PySide6.QtCore import Slot
 
 from ..plot_widget import MAX_CHANNELS
 from ..plot_widget import PlotPage
+from ..protocol import JUSTFLOAT_TAIL
 
 
 class SignalsMixin:
@@ -34,24 +35,49 @@ class SignalsMixin:
         self.sample_index += 1
         self._rate_frames += 1
         if from_demo:
-            demo_bytes = len(processed) * 4 + 4
-            self._rate_bytes += demo_bytes
-            self.bytes_total += demo_bytes
+            frame = self._justfloat_frame(processed)
+            self._rate_bytes += len(frame)
+            self.bytes_total += len(frame)
             # 模拟模式也让日志里有 RX 反馈：每 200ms 一行，不按帧刷屏
             now = time.monotonic()
             if now - self._last_demo_value_log >= 0.2:
                 self._last_demo_value_log = now
-                cells = []
-                for i, value in enumerate(processed):
-                    name = self.channel_names[i] if i < len(self.channel_names) else f"I{i}"
-                    cells.append(f"{name}={value:+.3f}")
-                self.log_rx("[模拟RX] " + "  ".join(cells), kind="rx")
-        if not from_demo and not self.rx_hex_mode and self.engine_name == "JustFloat":
-            now = time.monotonic()
-            if now - self._last_value_log >= 0.15:
-                self._last_value_log = now
-                text = ", ".join(f"{v:.4f}" for v in processed)
-                self.log_rx(text, kind="rx")
+                self._log_rx_payload("[模拟RX] ", processed, frame)
+
+    @staticmethod
+    def _justfloat_frame(values: list[float]) -> bytes:
+        return b"".join(struct.pack("<f", float(v)) for v in values) + JUSTFLOAT_TAIL
+
+    def _format_justfloat(self, values: list[float], tail: bool = True) -> str:
+        cells = []
+        for i, value in enumerate(values):
+            name = self.channel_names[i] if i < len(self.channel_names) else f"I{i}"
+            cells.append(f"{name}={value:+.3f}")
+        text = "  ".join(cells)
+        if tail:
+            text += "  " + JUSTFLOAT_TAIL.hex(" ").upper()
+        return text
+
+    def _log_rx_payload(
+        self,
+        prefix: str,
+        values: list[float],
+        frame: bytes | None = None,
+        tail: bool = True,
+    ) -> None:
+        mode = getattr(self, "rx_display_mode", "hex")
+        raw = frame if frame is not None else self._justfloat_frame(values)
+        if mode == "hex":
+            payload = raw.hex(" ").upper()
+        elif mode == "justfloat":
+            payload = self._format_justfloat(values, tail=tail)
+        else:
+            payload = (
+                raw.decode(self.encoding, errors="replace")
+                .replace("\r", "")
+                .replace("\n", " ⏎ ")
+            )
+        self.log_rx(prefix + payload, kind="rx")
 
     @Slot(bytes)
     def on_raw(self, chunk: bytes) -> None:
@@ -87,22 +113,33 @@ class SignalsMixin:
                     continue
                 values = self.parse_ascii_float_line(text)
                 if values:
-                    if self.rx_hex_mode:
-                        self.log_rx("[rx] " + raw_line.hex(" ").upper(), kind="rx")
-                    else:
-                        self.log_rx(text, kind="rx")
+                    self._log_rx_payload("[rx] ", values, raw_line, tail=False)
                     self.append_values(values)
         else:
-            if self.rx_hex_mode:
-                now = time.monotonic()
-                if now - self._last_rx_hex_log >= 0.15:
-                    self._last_rx_hex_log = now
+            frames = self.justfloat.feed(chunk)
+            now = time.monotonic()
+            if now - self._last_rx_hex_log >= 0.15:
+                self._last_rx_hex_log = now
+                mode = getattr(self, "rx_display_mode", "hex")
+                if mode == "hex":
                     preview = chunk[:512]
                     suffix = " …" if len(chunk) > len(preview) else ""
                     self.log_rx(
                         "[rx] " + preview.hex(" ").upper() + suffix, kind="rx"
                     )
-            for frame in self.justfloat.feed(chunk):
+                elif mode == "justfloat":
+                    for frame in frames:
+                        self.log_rx("[rx] " + self._format_justfloat(frame), kind="rx")
+                else:
+                    preview = chunk[:512]
+                    text = (
+                        preview.decode(self.encoding, errors="replace")
+                        .replace("\r", "")
+                        .replace("\n", " ⏎ ")
+                    )
+                    suffix = " …" if len(chunk) > len(preview) else ""
+                    self.log_rx("[rx] " + text + suffix, kind="rx")
+            for frame in frames:
                 self.append_values(frame)
 
     @staticmethod
@@ -180,8 +217,13 @@ class SignalsMixin:
             self._append_log_text(line)
 
     def _format_rx_payload(self, data: bytes) -> str:
-        if self.rx_hex_mode:
+        mode = getattr(self, "rx_display_mode", "hex")
+        if mode == "hex":
             return data.hex(" ").upper()
+        if mode == "justfloat":
+            values = self.try_parse_raw_packet(data)
+            if values:
+                return self._format_justfloat(values, tail=False)
         return (
             data.decode(self.encoding, errors="replace")
             .replace("\r", "")

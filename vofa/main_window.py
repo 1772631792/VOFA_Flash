@@ -158,7 +158,7 @@ class MainWindow(
         self.plot_layout_mode = 1
         self.active_page: PlotPage | None = None
         self.page_mode_locked = [False, False, False]
-        self.rx_hex_mode = True
+        self.rx_display_mode = "hex"
         self.hex_mode = True
         self.filter_rx = False
         self.filter_tx = False
@@ -716,12 +716,10 @@ class MainWindow(
         tools = hbox(spacing=8)
         self.rx_mode_btn = QPushButton("Hex")
         self.rx_mode_btn.setObjectName("rxModeBtn")
-        self.rx_mode_btn.setCheckable(True)
-        self.rx_mode_btn.setChecked(True)
         self.rx_mode_btn.setFixedHeight(28)
-        self.rx_mode_btn.setMinimumWidth(54)
-        self.rx_mode_btn.setToolTip("切换接收日志显示：Hex / Abc")
-        self.rx_mode_btn.toggled.connect(self.on_rx_mode_toggled)
+        self.rx_mode_btn.setMinimumWidth(118)
+        self.rx_mode_btn.setToolTip("切换接收日志显示：Abc / Hex / JustFloat")
+        self.rx_mode_btn.clicked.connect(self.cycle_rx_mode)
         tools.addWidget(self.rx_mode_btn)
 
         clear_log_btn = QToolButton()

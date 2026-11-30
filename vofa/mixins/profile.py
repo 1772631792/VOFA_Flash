@@ -218,7 +218,7 @@ class ProfileMixin:
                 },
                 "encoding": self.encoding,
                 "hex_mode": self.hex_mode,
-                "rx_hex_mode": self.rx_hex_mode,
+                "rx_display_mode": self.rx_display_mode,
                 "ending": self.ending_combo.currentIndex(),
                 "sim_mode": self.sim_mode,
             },
@@ -370,7 +370,15 @@ class ProfileMixin:
                     self.encoding_btn.setText(f"⌁ {label}")
                 self.hex_mode = bool(debug.get("hex_mode", self.hex_mode))
                 self._sync_tx_mode_ui()
-                self.rx_hex_mode = bool(debug.get("rx_hex_mode", self.rx_hex_mode))
+                mode = debug.get("rx_display_mode")
+                if mode in ("abc", "hex", "justfloat"):
+                    self.rx_display_mode = str(mode)
+                elif "rx_hex_mode" in debug:
+                    self.rx_display_mode = (
+                        "hex" if debug["rx_hex_mode"] else "abc"
+                    )
+                if self.interface_name == "模拟模式":
+                    self.rx_display_mode = "justfloat"
                 self._sync_rx_mode_ui()
                 self.ending_combo.setCurrentIndex(
                     max(0, min(2, int(debug.get("ending", self.ending_combo.currentIndex()))))
