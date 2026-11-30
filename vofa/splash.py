@@ -22,13 +22,15 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
+from .settings import load_dark_setting
 
 
 class _SplashMark(QWidget):
     """自绘的 V 标志：不套白色方块，直接融进启动卡片。"""
 
-    def __init__(self, parent=None):
+    def __init__(self, dark: bool, parent=None):
         super().__init__(parent)
+        self.dark = bool(dark)
         self.setFixedSize(92, 92)
 
     def paintEvent(self, _event) -> None:  # noqa: N802
@@ -37,7 +39,10 @@ class _SplashMark(QWidget):
         rect = self.rect()
 
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 255, 255, 22))
+        circle_color = (
+            QColor(255, 255, 255, 22) if self.dark else QColor(10, 132, 232, 20)
+        )
+        painter.setBrush(circle_color)
         painter.drawEllipse(rect.adjusted(4, 4, 4, 4))
 
         w, h = rect.width(), rect.height()
@@ -60,8 +65,9 @@ class _SplashMark(QWidget):
 class _LoadingBar(QWidget):
     """一条循环扫过的细进度条，用 QPropertyAnimation 驱动。"""
 
-    def __init__(self, parent=None):
+    def __init__(self, dark: bool, parent=None):
         super().__init__(parent)
+        self.dark = bool(dark)
         self.setFixedHeight(4)
         self._phase = 0.0
         self._anim = QPropertyAnimation(self, b"loadingPhase")
@@ -92,7 +98,10 @@ class _LoadingBar(QWidget):
         rect = QRectF(0, 0, self.width(), self.height())
         track = QPainterPath()
         track.addRoundedRect(rect, rect.height() / 2, rect.height() / 2)
-        painter.fillPath(track, QColor(255, 255, 255, 54))
+        track_color = (
+            QColor(255, 255, 255, 54) if self.dark else QColor("#DCEAF9")
+        )
+        painter.fillPath(track, track_color)
 
         width = max(28.0, self.width() * 0.32)
         travel = self.width() + width
@@ -114,8 +123,9 @@ class _LoadingBar(QWidget):
 class SplashScreen(QWidget):
     """毛玻璃圆角卡片：大号 V 标志 + 名称 + 版本 + 快速扫光。"""
 
-    def __init__(self, version: str = __version__):
+    def __init__(self, version: str = __version__, dark: bool | None = None):
         super().__init__()
+        self.dark = load_dark_setting() if dark is None else bool(dark)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -128,25 +138,38 @@ class SplashScreen(QWidget):
         shadow_host = QFrame(self)
         shadow_host.setObjectName("splashCard")
         shadow_host.setGeometry(14, 14, 392, 240)
-        shadow_host.setStyleSheet(
-            "#splashCard {"
-            " background: qlineargradient(x1:0, y1:0, x2:1, y2:1,"
-            " stop:0 #22344C, stop:1 #16243A);"
-            " border: 1px solid rgba(255,255,255,26);"
-            " border-radius: 20px;"
-            "}"
-        )
+        if self.dark:
+            card_style = (
+                "#splashCard {"
+                " background: qlineargradient(x1:0, y1:0, x2:1, y2:1,"
+                " stop:0 #22344C, stop:1 #16243A);"
+                " border: 1px solid rgba(255,255,255,26);"
+                " border-radius: 20px;"
+                "}"
+            )
+            shadow_color = QColor(8, 18, 34, 90)
+        else:
+            card_style = (
+                "#splashCard {"
+                " background: qlineargradient(x1:0, y1:0, x2:1, y2:1,"
+                " stop:0 #FFFFFF, stop:1 #F2F7FF);"
+                " border: 1px solid #DCE7F5;"
+                " border-radius: 20px;"
+                "}"
+            )
+            shadow_color = QColor(20, 54, 96, 46)
+        shadow_host.setStyleSheet(card_style)
         shadow = QGraphicsDropShadowEffect(shadow_host)
         shadow.setBlurRadius(32)
         shadow.setOffset(0, 8)
-        shadow.setColor(QColor(8, 18, 34, 90))
+        shadow.setColor(shadow_color)
         shadow_host.setGraphicsEffect(shadow)
 
         lay = QVBoxLayout(shadow_host)
         lay.setContentsMargins(24, 18, 24, 20)
         lay.setSpacing(0)
 
-        mark = _SplashMark(shadow_host)
+        mark = _SplashMark(self.dark, shadow_host)
         lay.addWidget(mark, 0, Qt.AlignmentFlag.AlignHCenter)
 
         title = QLabel("VOFA+ Flash")
@@ -155,7 +178,7 @@ class SplashScreen(QWidget):
         title_font.setPointSize(21)
         title_font.setBold(True)
         title.setFont(title_font)
-        title.setStyleSheet("color:#F3F8FF;")
+        title.setStyleSheet("color:#F3F8FF;" if self.dark else "color:#17324F;")
         lay.addSpacing(4)
         lay.addWidget(title)
 
@@ -163,15 +186,22 @@ class SplashScreen(QWidget):
         version_row.setContentsMargins(0, 0, 0, 0)
         version_row.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         version_label = QLabel(f"v{version}")
+        version_style = (
+            "font-family:Consolas;font-size:12px;border-radius:9px;padding:2px 10px;"
+        )
         version_label.setStyleSheet(
-            "color:#9CCBFF;font-family:Consolas;font-size:12px;"
-            "background:rgba(120,190,255,28);border-radius:9px;padding:2px 10px;"
+            version_style
+            + (
+                "color:#9CCBFF;background:rgba(120,190,255,28);"
+                if self.dark
+                else "color:#5C7189;background:rgba(10,132,232,12);"
+            )
         )
         version_row.addWidget(version_label)
         lay.addLayout(version_row)
         lay.addSpacing(16)
 
-        self._bar = _LoadingBar(shadow_host)
+        self._bar = _LoadingBar(self.dark, shadow_host)
         lay.addWidget(self._bar)
 
         screen = QApplication.primaryScreen()
