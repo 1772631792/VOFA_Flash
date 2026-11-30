@@ -8,6 +8,8 @@ import random
 from ..constants import DEMO_CHANNELS
 from ..settings import save_setting
 
+PID_SETPOINT_CHANNEL = DEMO_CHANNELS  # PID 模式下回传设定值的通道索引
+
 
 class SimulationMixin:
     def apply_sim_mode(self, index: int) -> None:
@@ -18,6 +20,7 @@ class SimulationMixin:
         self.sim_mode = mode
         save_setting("demo/mode", mode)
         self._sync_pid_group()
+        self._sync_demo_channel_names()
         if mode == "pid":
             self._pid_states = [self._new_pid_state(ch) for ch in range(DEMO_CHANNELS)]
         self._demo_last_step_ms = 0.0
@@ -69,7 +72,26 @@ class SimulationMixin:
                 # 微小随机噪声：模拟真实采样抖动，不依赖外部数据源
                 value += random.gauss(0.0, 0.006)
                 values.append(value)
+            if self.sim_mode == "pid":
+                # 设定值随数据帧一起回传，便于绘图、绑定与稳态偏差计算
+                values.append(float(self._pid_target))
             self.append_values(values, from_demo=True)
+
+    def _sync_demo_channel_names(self) -> None:
+        """PID 模式把第 4 路命名为「设定」，其它模式恢复默认名。"""
+        if PID_SETPOINT_CHANNEL >= len(self.channel_names):
+            return
+        wanted = (
+            "设定"
+            if self.interface_name == "模拟模式" and self.sim_mode == "pid"
+            else f"I{PID_SETPOINT_CHANNEL}"
+        )
+        if self.channel_names[PID_SETPOINT_CHANNEL] == wanted:
+            return
+        self.channel_names[PID_SETPOINT_CHANNEL] = wanted
+        for page in self.pages:
+            page.set_channel_name(PID_SETPOINT_CHANNEL, wanted)
+        self._update_channel_rows()
 
     @staticmethod
     def _new_pid_state(ch: int) -> dict:

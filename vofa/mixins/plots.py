@@ -75,6 +75,9 @@ class PlotsMixin:
         page.contextMenuRequested.connect(
             lambda pos, target=page: self._show_plot_menu_at(target, pos)
         )
+        page.visibilityChanged.connect(
+            lambda idx, on, pi=len(self.pages): self._on_page_visibility(pi, idx, on)
+        )
         for i in range(MAX_CHANNELS):
             page.set_channel_color(i, self.channel_colors[i])
             page.set_channel_name(i, self.channel_names[i])
@@ -305,6 +308,16 @@ class PlotsMixin:
     def _on_page_auto_requested(self, page: PlotPage, enabled: bool) -> None:
         self._sync_auto_label_from_page(page)
 
+    def _on_page_visibility(self, page_index: int, channel: int, visible: bool) -> None:
+        """图例点击后同步右侧对应窗口的变量勾选状态。"""
+        groups = getattr(self, "channel_rows_by_page", [])
+        if page_index >= len(groups) or channel >= len(groups[page_index]):
+            return
+        eye = groups[page_index][channel].eye
+        eye.blockSignals(True)
+        eye.setChecked(bool(visible))
+        eye.blockSignals(False)
+
     def toggle_auto_scale(self, checked: bool) -> None:
         page = self.current_page()
         if page is None:
@@ -340,6 +353,12 @@ class PlotsMixin:
         if self.plot_paused == paused:
             return
         self.plot_paused = paused
+        btn = getattr(self, "pause_btn", None)
+        if btn is not None:
+            btn.blockSignals(True)
+            btn.setChecked(paused)
+            btn.setText("▶ 开始" if paused else "⏸ 暂停")
+            btn.blockSignals(False)
         for page in self.pages:
             page.set_inspect_mode(paused)
         if paused and self.sim_mode in ("step", "pid") and self.sample_index > 0:
@@ -350,7 +369,7 @@ class PlotsMixin:
                 page.set_inspect_range(start_ms + inset, end_ms - inset)
         if message:
             self.statusBar().showMessage(
-                "波形已暂停：移动鼠标查看数值，按空格继续"
+                "波形已暂停：移动鼠标查看数值，按空格或右上角按钮继续"
                 if paused
                 else "波形已继续",
                 4000 if paused else 2000,
@@ -609,7 +628,7 @@ class PlotsMixin:
         self._update_empty_hint()
 
     def _apply_smart_modes(self, mode: int) -> None:
-        plans = {1: ("time", "time", "time"), 2: ("fft", "time", "time"), 3: ("fft", "time", "time")}
+        plans = {1: ("time", "time", "time"), 2: ("time", "time", "time"), 3: ("time", "time", "time")}
         for index, page in enumerate(self.pages):
             if index >= mode or self.page_mode_locked[index]:
                 continue

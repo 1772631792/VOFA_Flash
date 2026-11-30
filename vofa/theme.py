@@ -68,6 +68,8 @@ QMainWindow, QWidget#root {
 QWidget {
     font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
     font-size: 13px;
+    background: #ffffff;
+    color: #24374a;
 }
 QFrame#topbar {
     background: #ffffff;
@@ -90,6 +92,11 @@ QFrame#displayCard {
     background: #f7f9fc;
     border: 1px solid #e6ebf2;
     border-radius: 10px;
+}
+QFrame#windowVarGroup {
+    background: #ffffff;
+    border: 1px solid #e6ebf2;
+    border-radius: 8px;
 }
 QLabel#displayTitle {
     color: #24374a;
@@ -218,6 +225,64 @@ QPushButton#green {
 }
 QPushButton#green:hover {
     background: #099b6e;
+}
+QPushButton#topAction {
+    border-radius: 18px;
+    font-family: "Microsoft YaHei UI";
+    font-size: 14px;
+    font-weight: 800;
+    padding: 0 14px;
+    color: white;
+}
+QPushButton#topAction[action="measure"] {
+    border: 1px solid #6d5ce7;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #a495ff, stop:1 #6d5ce7);
+}
+QPushButton#topAction[action="measure"]:hover {
+    border-color: #5a4bd8;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #927fff, stop:1 #5a4bd8);
+}
+QPushButton#topAction[action="sim"] {
+    border: 1px solid #2563eb;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #5aa2ff, stop:1 #2563eb);
+}
+QPushButton#topAction[action="sim"]:hover {
+    border-color: #1d4ed8;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #458ffb, stop:1 #1d4ed8);
+}
+QPushButton#topAction[action="sim"][simRunning="true"] {
+    border: 1px solid #059669;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #3ddc97, stop:1 #059669);
+}
+QPushButton#topAction[action="sim"][simRunning="true"]:hover {
+    border-color: #047857;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #22c98a, stop:1 #047857);
+}
+QPushButton#topAction[action="pause"] {
+    border: 1px solid #0e9aa7;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #3fc9d6, stop:1 #0e9aa7);
+}
+QPushButton#topAction[action="pause"]:hover {
+    border-color: #0b7f8a;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #28b7c5, stop:1 #0b7f8a);
+}
+QPushButton#topAction[action="pause"]:checked {
+    border: 1px solid #0f9d6e;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #38d39f, stop:1 #0f9d6e);
+}
+QPushButton#topAction[action="pause"]:checked:hover {
+    border-color: #0b7d57;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #22bd8c, stop:1 #0b7d57);
 }
 QPushButton#danger {
     color: #c74b5c;
@@ -515,6 +580,11 @@ QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
 }
 QSplitter::handle {
     background: #e8edf4;
+}
+QTabWidget::pane {
+    background: #ffffff;
+    border: 0px;
+    margin: 0px;
 }
 QTabBar::tab {
     background: #eef2f8;

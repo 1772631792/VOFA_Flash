@@ -147,19 +147,22 @@ class _JsonDropArea(QFrame):
     clicked = Signal()
     fileDropped = Signal(str)
 
-    def __init__(self, parent=None):
+    def __init__(self, dark: bool = False, parent=None):
         super().__init__(parent)
         self.setObjectName("jsonDrop")
         self.setAcceptDrops(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setMinimumHeight(92)
+        border = "#454545" if dark else "#B9CCE3"
+        background = "rgba(45,45,45,180)" if dark else "rgba(240,247,255,160)"
+        text_color = "#9D9D9D" if dark else "#5C7189"
         self.setStyleSheet(
             "#jsonDrop {"
-            " border: 2px dashed #B9CCE3;"
+            f" border: 2px dashed {border};"
             " border-radius: 10px;"
-            " background: rgba(240,247,255,160);"
+            f" background: {background};"
             "}"
-            "#jsonDrop QLabel { color: #5C7189; }"
+            f"#jsonDrop QLabel {{ color: {text_color}; }}"
         )
         lay = vbox((8, 8, 8, 8), 2)
         title = make_label("点击导入布局 JSON", "sectionBlue", Qt.AlignmentFlag.AlignHCenter)
@@ -351,7 +354,7 @@ class SettingsDialog(QDialog):
         buttons.addStretch(1)
         lay.addLayout(buttons)
 
-        drop = _JsonDropArea()
+        drop = _JsonDropArea(self._window.dark)
         drop.clicked.connect(self._import_layout_dialog)
         drop.fileDropped.connect(self._import_layout_path)
         lay.addWidget(drop, 1)

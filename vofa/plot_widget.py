@@ -181,6 +181,7 @@ class PlotPage(pg.PlotWidget):
     autoScaleRequested = Signal(bool)
     activated = Signal(object)
     diffMeasured = Signal(object)
+    visibilityChanged = Signal(int, bool)
 
     def __init__(self, parent=None, dark: bool = False):
         pal = PLOT_THEMES["dark" if dark else "light"]
@@ -257,7 +258,10 @@ class PlotPage(pg.PlotWidget):
         self.legend.anchor((1, 0), (1, 0), offset=(-12, 12))
         self.legend.setZValue(60)
         self.legend.setVisible(False)
+        self.legend.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.legend.sigSampleClicked.connect(self._on_legend_sample_clicked)
         self._legend_key: tuple | None = None
+        self._legend_curves: dict[object, int] = {}
 
         self.fft_summary = pg.TextItem("", anchor=(0, 0), color=pal["legend_text"])
         self.fft_summary.setFont(_font("Consolas", 9))
@@ -451,7 +455,7 @@ class PlotPage(pg.PlotWidget):
     def set_visible(self, index: int, visible: bool) -> None:
         if 0 <= index < MAX_CHANNELS:
             self.visible[index] = bool(visible)
-            self._legend_key = None
+            self.curves[index].setVisible(self.visible[index])
 
     def set_channel_count(self, count: int) -> None:
         count = max(0, min(int(count), MAX_CHANNELS))
@@ -613,7 +617,7 @@ class PlotPage(pg.PlotWidget):
                 self._filled[i] = False
 
         if self.plot_mode == "fft":
-            self._draw_fft(times, arrays)
+            self._draw_fft(time_arr, arrays)
             self._hide_diff_lines()
         else:
             drawn = False
@@ -629,10 +633,13 @@ class PlotPage(pg.PlotWidget):
             self.fft_summary.hide()
             if self.auto_scale:
                 self._fit_view(x, [a for a in arrays if a is not None])
-            elif self.follow_latest and self._follow_span_ms and x.size:
-                # 滚轮缩放后：保持用户设定的窗口宽度，右边缘继续跟随最新数据
-                x1 = float(x[-1])
-                self.setXRange(x1 - self._follow_span_ms, x1, padding=0.0)
+            elif x.size:
+                # 手动平移冻结的视图，在最新点越过右边界后自动追回，避免数据走出画布仍不跟随
+                self._catch_up_if_needed(float(x[-1]))
+                if self.follow_latest and self._follow_span_ms:
+                    # 滚轮缩放后：保持用户设定的窗口宽度，右边缘继续跟随最新数据
+                    x1 = float(x[-1])
+                    self.setXRange(x1 - self._follow_span_ms, x1, padding=0.0)
             if self.diff_mode:
                 self._update_diff_readout()
 
@@ -694,6 +701,18 @@ class PlotPage(pg.PlotWidget):
         self.fft_summary.setPos(10, 8)
         self.fft_summary.show()
 
+    def _catch_up_if_needed(self, latest_x: float) -> None:
+        """手动平移后，若最新点已越过可见右边界，就用当前跨度重新跟随最新数据。"""
+        vb = self.getPlotItem().getViewBox()
+        (x0, x1), _ = vb.viewRange()
+        if not math.isfinite(x0) or not math.isfinite(x1) or x1 - x0 <= 1e-9:
+            return
+        if latest_x <= x1 or not math.isfinite(latest_x):
+            return
+        self._follow_span_ms = x1 - x0
+        self.follow_latest = True
+        self.setXRange(latest_x - self._follow_span_ms, latest_x, padding=0.0)
+
     def _fit_view(self, x: np.ndarray, arrays: list[np.ndarray]) -> None:
         """Auto：X 跟随最近一个显示窗口，Y 贴合可见数据并留 8% 边距。
 
@@ -734,17 +753,27 @@ class PlotPage(pg.PlotWidget):
     def _rebuild_legend(self) -> None:
         key = (
             self.channel_count,
-            tuple(self.visible),
             tuple(self.channel_names[: self.channel_count]),
         )
         if key == self._legend_key:
             return
         self._legend_key = key
         self.legend.clear()
+        self._legend_curves.clear()
         for i in range(self.channel_count):
-            if self.visible[i]:
-                self.legend.addItem(self.curves[i], self.channel_names[i])
+            self.legend.addItem(self.curves[i], self.channel_names[i])
+            self._legend_curves[self.curves[i]] = i
         self.legend.setVisible(self.channel_count > 0)
+
+    def _on_legend_sample_clicked(self, curve) -> None:
+        """图例眼睛与右侧变量勾选等效：切换对应通道可见性。"""
+        index = self._legend_curves.get(curve)
+        if index is None:
+            return
+        visible = bool(curve.isVisible())
+        self.visible[index] = visible
+        self.refresh()
+        self.visibilityChanged.emit(index, visible)
 
     def _place_watermark(self) -> None:
         vb = self.getPlotItem().getViewBox()

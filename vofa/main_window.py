@@ -421,15 +421,42 @@ class MainWindow(
         lay.addWidget(self.view3_btn)
         lay.addSpacing(4)
 
+        lay.addSpacing(6)
+        self.measure_btn = QPushButton("测量")
+        self.measure_btn.setObjectName("topAction")
+        self.measure_btn.setProperty("action", "measure")
+        self.measure_btn.setFixedSize(80, 36)
+        self.measure_btn.setCursor(Qt.PointingHandCursor)
+        self.measure_btn.setToolTip(
+            "游标测量：暂停后点击波形设 A / B 游标，再分别计算阶跃与稳态指标"
+        )
+        self.measure_btn.clicked.connect(self.open_measure_dialog)
+        lay.addWidget(self.measure_btn)
+
+        lay.addSpacing(6)
         self.mode_tag = QPushButton("● 模拟模式")
-        self.mode_tag.setObjectName("primary")
-        self.mode_tag.setMinimumWidth(104)
-        self.mode_tag.setFixedHeight(34)
+        self.mode_tag.setObjectName("topAction")
+        self.mode_tag.setProperty("action", "sim")
+        self.mode_tag.setProperty("simRunning", False)
+        self.mode_tag.setFixedSize(108, 36)
+        self.mode_tag.setCursor(Qt.PointingHandCursor)
         self.mode_tag.setToolTip("点击开始 / 暂停模拟数据流")
         self.mode_tag.clicked.connect(self.toggle_demo)
         lay.addWidget(self.mode_tag)
 
-        # 截图 / 清空在波形卡片的统计栏里有图标入口，这里不再重复放，避免顶栏过挤
+        lay.addSpacing(6)
+        self.pause_btn = QPushButton("⏸ 暂停" if not self.plot_paused else "▶ 开始")
+        self.pause_btn.setObjectName("topAction")
+        self.pause_btn.setProperty("action", "pause")
+        self.pause_btn.setFixedSize(88, 36)
+        self.pause_btn.setCheckable(True)
+        self.pause_btn.setChecked(self.plot_paused)
+        self.pause_btn.setCursor(Qt.PointingHandCursor)
+        self.pause_btn.setToolTip(
+            "暂停 / 继续波形刷新（等同于空格）；暂停后可移动鼠标查看数值"
+        )
+        self.pause_btn.clicked.connect(self.toggle_plot_pause)
+        lay.addWidget(self.pause_btn)
 
         top.setLayout(lay)
         return top
@@ -624,17 +651,6 @@ class MainWindow(
         self.rate_label.setToolTip("接收吞吐与帧率")
         stat_l.addWidget(self.rate_label)
         stat_l.addStretch(1)
-
-        self.measure_btn = QToolButton()
-        self.measure_btn.setObjectName("flatTool")
-        self.measure_btn.setIcon(icon("measure", 18, ICON_NEUTRAL))
-        self.measure_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.measure_btn.setCursor(Qt.PointingHandCursor)
-        self.measure_btn.setToolTip(
-            "游标测量：暂停后点击波形设 A（开始）/ B（结束），可拖动微调；点击这里计算性能指标"
-        )
-        self.measure_btn.clicked.connect(self.open_measure_dialog)
-        stat_l.addWidget(self.measure_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.replay_btn = QToolButton()
         self.replay_btn.setObjectName("flatTool")
@@ -863,13 +879,6 @@ class MainWindow(
         for page_index in range(3):
             group = QFrame()
             group.setObjectName("windowVarGroup")
-            group.setStyleSheet(
-                "#windowVarGroup {"
-                " border: 1px solid rgba(120,150,190,48);"
-                " border-radius: 8px;"
-                " background: rgba(255,255,255,96);"
-                "}"
-            )
             group_lay = vbox((8, 8, 8, 8), 4)
             title = make_label(f"窗口 {page_index + 1}", "sectionBlue")
             self.page_group_titles.append(title)

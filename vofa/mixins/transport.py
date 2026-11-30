@@ -36,11 +36,12 @@ class TransportMixin:
         self._reset_variables(reset_style=True)
         self._sync_param_panel(name)
         self._sync_pid_group()
+        self._sync_demo_channel_names()
         if name == "模拟模式":
             self.demo_enabled = False
             self._set_link_state(False)
             self.mode_tag.setText("● 模拟模式")
-            self.mode_tag.setObjectName("primary")
+            self.mode_tag.setProperty("simRunning", False)
             self.statusBar().showMessage(
                 "已进入模拟模式：点击右上角「模拟模式」或顶栏「连接」开始输出模拟数据", 4000
             )
@@ -48,7 +49,7 @@ class TransportMixin:
             self.demo_enabled = False
             self._set_link_state(False)
             self.mode_tag.setText("● 模拟模式")
-            self.mode_tag.setObjectName("primary")
+            self.mode_tag.setProperty("simRunning", False)
             self.statusBar().showMessage(f"接口切换为 {name}", 3000)
         self.mode_tag.style().polish(self.mode_tag)
 
@@ -173,7 +174,7 @@ class TransportMixin:
         if self.reconnect_timer.isActive() or not self._should_auto_reconnect():
             return
         self.mode_tag.setText("● 等待重连")
-        self.mode_tag.setObjectName("primary")
+        self.mode_tag.setProperty("simRunning", False)
         self.mode_tag.style().polish(self.mode_tag)
         self.statusBar().showMessage("串口已断开，1.5 秒后自动重连…", 3000)
         self.reconnect_timer.start(1500)
@@ -236,11 +237,11 @@ class TransportMixin:
         self.set_plot_paused(not self.demo_enabled, message=False)
         if self.demo_enabled:
             self.mode_tag.setText("● 模拟中")
-            self.mode_tag.setObjectName("green")
+            self.mode_tag.setProperty("simRunning", True)
             self.statusBar().showMessage("模拟数据流已连接，可发送命令", 3000)
         else:
             self.mode_tag.setText("● 模拟模式")
-            self.mode_tag.setObjectName("primary")
+            self.mode_tag.setProperty("simRunning", False)
             self.statusBar().showMessage(
                 "模拟数据流已断开：移动鼠标查看数值，按空格恢复波形刷新", 4000
             )
@@ -336,7 +337,7 @@ class TransportMixin:
                 self._last_serial_baud = baud
                 save_setting("serial/last_baud", baud)
         self.mode_tag.setText("● 已连接")
-        self.mode_tag.setObjectName("primary")
+        self.mode_tag.setProperty("simRunning", False)
         self.mode_tag.style().polish(self.mode_tag)
         self.log_rx(f"[link] {self.interface_name} 已连接", kind="tx")
         self.statusBar().showMessage(f"{self.interface_name} 已连接", 4000)
@@ -350,11 +351,11 @@ class TransportMixin:
         if self.interface_name == "模拟模式":
             running = self.demo_enabled
             self.mode_tag.setText("● 模拟中" if running else "● 模拟模式")
-            self.mode_tag.setObjectName("green" if running else "primary")
+            self.mode_tag.setProperty("simRunning", running)
         else:
             self.mode_tag.setText("● 模拟模式")
-            self.mode_tag.setObjectName("primary")
-        self.mode_tag.setObjectName("green" if self.demo_enabled else "primary")
+            self.mode_tag.setProperty("simRunning", False)
+        self.mode_tag.setProperty("simRunning", self.demo_enabled)
         self.mode_tag.style().polish(self.mode_tag)
         self._reset_variables(reset_style=True)
         self.statusBar().showMessage("已断开连接", 3000)
