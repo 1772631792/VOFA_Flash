@@ -350,6 +350,7 @@ class PlotPage(pg.PlotWidget):
         self._drawn = False
         self._y_range: tuple[float, float] | None = None
         self._last_mouse: QPointF | None = None
+        self._last_mouse_time: float | None = None
 
         plot.getViewBox().sigRangeChangedManually.connect(self._on_manual_range)
 
@@ -440,6 +441,7 @@ class PlotPage(pg.PlotWidget):
         self._drawn = False
         self._hide_cursor_readout()
         self._diff_times = [None, None]
+        self._last_mouse_time = None
         self._hide_diff_lines()
         self.diffMeasured.emit({"active": self.diff_mode, "a": None, "b": None})
         self.fft_summary.hide()
@@ -910,6 +912,13 @@ class PlotPage(pg.PlotWidget):
             return None
         return float(vb.mapSceneToView(scene_pos).x()) + self._x_base_ms
 
+    def cursor_time_for_shortcut(self) -> float | None:
+        """快捷键落点：优先鼠标当前位置，否则用最近一次在波形内停留的时间。"""
+        current = self.cursor_time_at_mouse()
+        if current is not None:
+            return current
+        return self._last_mouse_time
+
     def set_cursor_at(self, index: int, abs_ms: float) -> None:
         """把 A(index=0) / B(index=1) 游标放到指定时间，并自动显示游标。"""
         if index not in (0, 1):
@@ -1070,6 +1079,9 @@ class PlotPage(pg.PlotWidget):
         super().mouseMoveEvent(ev)
         pos = ev.position()
         self._last_mouse = pos
+        hovered = self.cursor_time_at_mouse()
+        if hovered is not None:
+            self._last_mouse_time = hovered
         if self.diff_mode:
             # 测量模式下由统计栏按钮和测量面板统一展示，不在画布上叠字
             return

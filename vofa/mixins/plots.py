@@ -295,14 +295,12 @@ class PlotsMixin:
             eye.blockSignals(False)
 
     def open_measure_dialog(self) -> None:
-        """打开专用测量面板：非模态，便于边拖游标边看结果。"""
+        """打开专用测量面板：非模态且不抢焦点，便于边拖游标边看结果。"""
         page = self.current_page()
         if self.measure_dialog is None:
             self.measure_dialog = MeasureDialog(page, self.dark, self)
         else:
             self.measure_dialog.set_page(page)
-            self.measure_dialog.raise_()
-            self.measure_dialog.activateWindow()
         self.measure_dialog.show()
 
     def _on_page_auto_requested(self, page: PlotPage, enabled: bool) -> None:
@@ -418,17 +416,27 @@ class PlotsMixin:
         ) or (isinstance(widget, QComboBox) and widget.isEditable())
 
     def _handle_cursor_shortcut(self, action: str) -> None:
-        """仅在已暂停、且鼠标位于波形显示区内时有效。"""
+        """暂停后生效；测量面板打开时直接用最近一次波形落点设置游标。"""
         if not self.plot_paused:
             return
-        # 找到鼠标实际所在的波形页（多窗口时可能不是当前选中页）
+        dialog = getattr(self, "measure_dialog", None)
+        measure_open = dialog is not None and dialog.isVisible()
+        # 找到鼠标实际所在的波形页；测量面板打开时用最近一次停留位置兜底
         page, abs_ms = None, None
         for candidate in self.pages:
-            t = candidate.cursor_time_at_mouse()
+            t = (
+                candidate.cursor_time_for_shortcut()
+                if measure_open
+                else candidate.cursor_time_at_mouse()
+            )
             if t is not None:
                 page, abs_ms = candidate, t
                 break
-        if page is None or abs_ms is None:  # 鼠标不在任何波形显示区内
+        if page is None or abs_ms is None:
+            if measure_open:
+                page = self.current_page()
+                abs_ms = page.cursor_time_for_shortcut() if page is not None else None
+        if page is None or abs_ms is None:
             return
         if action == "cursor_toggle":
             if not page.diff_mode and all(t is None for t in page._diff_times):
@@ -441,10 +449,16 @@ class PlotsMixin:
                 )
             return
         index = 0 if action == "cursor_a" else 1
-        page.begin_cursor_placement(index)
-        self.statusBar().showMessage(
-            f"请点击波形设置游标 {'AB'[index]}", 2500
-        )
+        if measure_open:
+            page.set_cursor_at(index, abs_ms)
+            self.statusBar().showMessage(
+                f"游标 {'AB'[index]} 已设置在 {abs_ms:.1f} ms", 2500
+            )
+        else:
+            page.begin_cursor_placement(index)
+            self.statusBar().showMessage(
+                f"请点击波形设置游标 {'AB'[index]}", 2500
+            )
 
     def _update_tx_edit_hint(self) -> None:
         if not hasattr(self, "tx_edit"):
@@ -470,9 +484,22 @@ class PlotsMixin:
         if obj is getattr(self, "tx_edit", None) and event.type() == QEvent.Type.MouseButtonDblClick:
             self._toggle_tx_endian()
             return True
+        dialog = getattr(self, "measure_dialog", None)
+        measure_open = dialog is not None and dialog.isVisible()
+        measure_inputs = []
+        if measure_open:
+            for cls in (
+                QAbstractSpinBox,
+                QComboBox,
+                QLineEdit,
+                QPlainTextEdit,
+                QTextEdit,
+            ):
+                measure_inputs.extend(dialog.findChildren(cls))
+        in_measure = measure_open and (obj is dialog or obj in measure_inputs)
         if (
             event.type() == QEvent.Type.KeyPress
-            and not self._is_text_input(obj)
+            and (not self._is_text_input(obj) or in_measure)
             and QApplication.activePopupWidget() is None
         ):
             modal = QApplication.activeModalWidget()
@@ -483,6 +510,12 @@ class PlotsMixin:
                 key_value = key.value if hasattr(key, "value") else int(key)
                 pressed = QKeySequence(mods_value | key_value)
                 for action, sequence in self.shortcuts.items():
+                    if in_measure and action not in (
+                        "cursor_a",
+                        "cursor_b",
+                        "cursor_toggle",
+                    ):
+                        continue
                     if sequence.isEmpty() or pressed != sequence:
                         continue
                     if action == "pause":
