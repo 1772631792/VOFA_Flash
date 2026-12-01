@@ -103,6 +103,80 @@ QLabel#displayTitle {
     font-size: 13px;
     font-weight: 700;
 }
+QLabel#pidStatus {
+    font-size: 13px;
+    font-weight: 700;
+}
+QLabel#pidRange {
+    color: #7b8798;
+    font-size: 11px;
+}
+QLabel#pidBinding {
+    color: #90a0b3;
+    font-size: 11px;
+}
+QLabel#pidResult {
+    color: #24374a;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 0px 2px 0px;
+}
+QLabel#pidTrial {
+    color: #4b6078;
+    font-size: 11px;
+    padding: 1px 0px;
+}
+QPushButton#pidAnalyze {
+    background: #2d7ef1;
+    border-color: #2d7ef1;
+    color: #f5f5f5;
+    font-weight: 700;
+}
+QPushButton#pidAnalyze:hover {
+    background: #1f6fe0;
+    border-color: #1f6fe0;
+}
+QPushButton#pidAnalyze:disabled {
+    background: #aab6c6;
+    border-color: #aab6c6;
+    color: #f7f9fc;
+}
+QPushButton#pidRecord {
+    background: #ffffff;
+    border: 1px solid #2d7ef1;
+    color: #2d7ef1;
+    font-weight: 700;
+}
+QPushButton#pidRecord:hover {
+    background: #eef5ff;
+}
+QPushButton#pidRecord:disabled {
+    background: #f7f9fc;
+    border-color: #dde5ef;
+    color: #aab6c6;
+}
+QPushButton#pidSetup {
+    font-size: 12px;
+    padding: 6px 8px;
+}
+QPushButton#pidAuto {
+    background: #ffffff;
+    border: 1px solid #17b283;
+    color: #17b283;
+    font-weight: 700;
+}
+QPushButton#pidAuto:hover {
+    background: #dff3e9;
+}
+QPushButton#pidAuto[running="true"] {
+    background: #a83c4a;
+    border-color: #a83c4a;
+    color: #ffffff;
+}
+QPushButton#pidAuto[running="true"]:hover {
+    background: #94313e;
+    border-color: #94313e;
+}
 QToolButton#displayAdd {
     background: transparent;
     border: 1px solid transparent;

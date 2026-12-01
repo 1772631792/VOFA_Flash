@@ -37,6 +37,14 @@ class CommandsMixin:
                 groups.append(item.group)
         return groups
 
+    def _slider_values(self, group: str | None = None) -> dict[str, float]:
+        values: dict[str, float] = {}
+        for item in self._command_widgets():
+            if item.kind != "slider" or (group and item.group != group):
+                continue
+            values[item.title] = item.numeric_value()
+        return values
+
     def _group_color(self, name: str) -> str:
         """组配色：优先用手动选择的颜色，否则按调色板自动分配一个没用过的。"""
         if name not in self._group_colors:

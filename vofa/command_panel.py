@@ -662,7 +662,7 @@ class CommandItem(QFrame):
             f"QFrame#infoCard{{background:rgba({r},{g},{b},{int(0.13*255)});"
             f"border:1px solid rgba({r},{g},{b},{int(0.45*255)});"
             f"border-left:4px solid {color};"
-            "border-radius:10px;}}"
+            "border-radius:10px;}"
         )
         if self.slider is not None:
             self.slider.setStyleSheet(

@@ -193,7 +193,8 @@ class PlotPage(pg.PlotWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         plot = self.getPlotItem()
-        plot.setClipToView(True)
+        # 数据已在 refresh 中按视窗裁剪，禁用 pyqtgraph 的二次裁切以免重绘时丢点
+        plot.setClipToView(False)
         plot.hideButtons()
         plot.setMenuEnabled(False)
         plot.setContentsMargins(12, 6, 14, 4)
@@ -235,13 +236,15 @@ class PlotPage(pg.PlotWidget):
         self._colors: list[str] = list(CHANNEL_COLORS)
         for i in range(MAX_CHANNELS):
             curve = pg.PlotDataItem(pen=pg.mkPen(self._colors[i], width=1.6))
-            curve.setClipToView(True)
-            curve.setDownsampling(auto=True, method="peak")
+            # 绘制前已按视窗裁剪并抽样，关掉 pyqtgraph 的二次 downsample 更省 CPU
+            curve.setClipToView(False)
+            curve.setDownsampling(auto=False)
             try:
                 curve.setSkipFiniteCheck(True)
             except AttributeError:  # 旧版本 pyqtgraph
                 pass
             plot.addItem(curve)
+            curve.setClipToView(False)
             self.curves.append(curve)
 
         # ---- 图例 ----
@@ -331,6 +334,12 @@ class PlotPage(pg.PlotWidget):
             deque() for _ in range(MAX_CHANNELS)
         ]
         self.times: deque[float] = deque()
+        # 增量 numpy 镜像：deque 保留给按索引访问，绘图/导出走镜像，
+        # 避免每帧把整段历史从 deque 转成 ndarray（连续记录时点数无限增长）。
+        self._np_times = np.empty(0, dtype=float)
+        self._np_buffers = [np.empty(0, dtype=float) for _ in range(MAX_CHANNELS)]
+        self._np_size = 0
+        self._np_cap = 0
         self.display_points = DISPLAY_POINTS
         self.dt_ms = DT_MS
         self.sample_index = 0
@@ -409,6 +418,29 @@ class PlotPage(pg.PlotWidget):
         self.update()
 
     # ---------- 数据 ----------
+    def _reserve_np(self, need: int) -> None:
+        """按 2 倍扩容 numpy 镜像，摊还后每次追加只写一个元素。"""
+        if need <= self._np_cap:
+            return
+        cap = max(1024, self._np_cap * 2)
+        while cap < need:
+            cap *= 2
+        size = self._np_size
+        times = np.empty(cap, dtype=float)
+        times[:size] = self._np_times[:size]
+        self._np_times = times
+        for index in range(MAX_CHANNELS):
+            array = np.empty(cap, dtype=float)
+            array[:size] = self._np_buffers[index][:size]
+            self._np_buffers[index] = array
+        self._np_cap = cap
+
+    def _np_t(self) -> np.ndarray:
+        return self._np_times[: self._np_size]
+
+    def _np_ch(self, index: int) -> np.ndarray:
+        return self._np_buffers[index][: self._np_size]
+
     def append_sample(self, values: list[float], t_ms: float | None = None) -> None:
         """追加一帧；t_ms 用于 CSV 回放保留原始时间，实时数据仍按索引推导。"""
         if t_ms is None:
@@ -418,18 +450,28 @@ class PlotPage(pg.PlotWidget):
 
         count = min(len(values), MAX_CHANNELS)
         self.channel_count = max(1, min(max(count, self.channel_count), MAX_CHANNELS))
+        size = self._np_size
+        if size >= self._np_cap:
+            self._reserve_np(size + 1)
         for i in range(MAX_CHANNELS):
             if i < count:
                 value = float(values[i])
             else:
                 value = self.buffers[i][-1] if self.buffers[i] else 0.0
             self.buffers[i].append(value)
+            self._np_buffers[i][size] = value
+        self._np_times[size] = float(t_ms)
+        self._np_size = size + 1
         self.has_data = True
 
     def clear_data(self) -> None:
         self.times.clear()
         for buf in self.buffers:
             buf.clear()
+        self._np_times = np.empty(0, dtype=float)
+        self._np_buffers = [np.empty(0, dtype=float) for _ in range(MAX_CHANNELS)]
+        self._np_size = 0
+        self._np_cap = 0
         self.sample_index = 0
         self.has_data = False
         self._x = None
@@ -566,10 +608,50 @@ class PlotPage(pg.PlotWidget):
             self.auto_scale = False
             self._y_range = None
             self.autoScaleRequested.emit(False)
+        # 缩放/平移后立刻按新视窗重绘，暂停时也能看到更新
+        self.refresh()
 
     # ---------- 绘制 ----------
+    def _view_indices(self, times: np.ndarray) -> np.ndarray:
+        """只取当前视窗需要的采样点，避免把整段历史交给 pyqtgraph。
+
+        Auto / 滚轮跟随按最新窗口取数；手动平移后按 ViewBox 的实际范围取数。
+        """
+        n = int(times.size)
+        if n <= 0:
+            return np.empty(0, dtype=int)
+        if self.plot_mode == "fft":
+            size = min(n, max(8, int(self.fft_settings.get("fft_size") or 4096)))
+            return np.arange(n - size, n, dtype=int)
+
+        if self.auto_scale:
+            size = min(n, max(2, int(self.display_points)))
+            i0, i1 = n - size, n
+        elif self.follow_latest and self._follow_span_ms:
+            x1 = float(times[-1])
+            i0 = int(np.searchsorted(times, x1 - float(self._follow_span_ms), side="left"))
+            i1 = n
+        else:
+            (vx0, vx1), _ = self.getPlotItem().getViewBox().viewRange()
+            base = float(times[0])
+            i0 = int(np.searchsorted(times, base + float(vx0), side="left"))
+            i1 = int(np.searchsorted(times, base + float(vx1), side="right"))
+            i0 = max(0, min(i0, n - 1))
+            i1 = max(i0 + 1, min(i1, n))
+
+        # 每个像素约 2 个点即可画平滑曲线；大视窗按预算抽样，小视窗保留全部细节
+        budget = max(1200, min(8000, int(self.width() * 2.5)))
+        count = i1 - i0
+        if count <= budget:
+            return np.arange(i0, i1, dtype=int)
+        stride = int(math.ceil(count / budget))
+        indices = np.arange(i0, i1, stride, dtype=int)
+        if indices[-1] != i1 - 1:
+            indices = np.append(indices, i1 - 1)
+        return indices
+
     def refresh(self) -> None:
-        n = len(self.times)
+        n = self._np_size
         if n == 0:
             if self._drawn:
                 for curve in self.curves:
@@ -578,6 +660,7 @@ class PlotPage(pg.PlotWidget):
                 self._drawn = False
                 self.legend.setVisible(False)
             self._x = None
+            self._ys = [None] * MAX_CHANNELS
             self._hide_cursor_readout()
             self._hide_diff_lines()
             self.fft_summary.hide()
@@ -585,35 +668,35 @@ class PlotPage(pg.PlotWidget):
             self._last_draw_fingerprint = None
             return
 
-        # 指纹：数据点数 + 最新时间 + 可见通道/模式，无变化则跳过整段重算
+        all_times = self._np_t()
+        if all_times.size != n:
+            all_times = np.fromiter(self.times, dtype=float, count=n)
+        indices = self._view_indices(all_times)
+        # 指纹包含视窗索引：缩放/平移后即使数据没变也会重绘
         fingerprint = (
-            n, self.times[-1] if self.times else None,
-            tuple(self.visible[: self.channel_count]), self.channel_count,
-            self.plot_mode, self.follow_latest, self._follow_span_ms,
+            n, all_times[-1], self.plot_mode, self.channel_count,
+            tuple(self.visible[: self.channel_count]),
+            self.auto_scale, self.follow_latest, self._follow_span_ms,
+            int(indices[0]), int(indices[-1]), int(indices.size),
         )
         if fingerprint == getattr(self, "_last_draw_fingerprint", None):
             return
         self._last_draw_fingerprint = fingerprint
 
-        # 画完整历史，点数过多时等间隔抽样保证流畅（视图缩放后曲线仍能铺满）
-        max_points = max(20000, self.display_points * 4)
-        stride = max(1, n // max_points)
-        all_times = np.fromiter(self.times, dtype=float, count=n)
-        time_arr = all_times[::stride]
-        if time_arr[-1] != all_times[-1]:
-            time_arr = np.append(time_arr, all_times[-1])
-        x = time_arr - time_arr[0]
-        self._x_base_ms = float(time_arr[0])
+        base = float(all_times[0])
+        self._x_base_ms = base
+        time_arr = all_times[indices]
+        x = time_arr - base
+        latest_x = float(all_times[-1] - base)
 
         arrays: list[np.ndarray | None] = [None] * MAX_CHANNELS
         for i in range(MAX_CHANNELS):
             buf = self.buffers[i]
             if i < self.channel_count and self.visible[i] and len(buf) >= n:
-                all_values = np.fromiter(buf, dtype=float, count=n)
-                values = all_values[::stride]
-                if len(values) < len(time_arr):
-                    values = np.append(values, all_values[-1])
-                arrays[i] = values
+                all_values = self._np_ch(i)
+                if all_values.size != n:
+                    all_values = np.fromiter(buf, dtype=float, count=n)
+                arrays[i] = all_values[indices]
                 self._filled[i] = True
             else:
                 self._filled[i] = False
@@ -635,13 +718,11 @@ class PlotPage(pg.PlotWidget):
             self.fft_summary.hide()
             if self.auto_scale:
                 self._fit_view(x, [a for a in arrays if a is not None])
-            elif x.size:
-                # 手动平移冻结的视图，在最新点越过右边界后自动追回，避免数据走出画布仍不跟随
-                self._catch_up_if_needed(float(x[-1]))
-                if self.follow_latest and self._follow_span_ms:
-                    # 滚轮缩放后：保持用户设定的窗口宽度，右边缘继续跟随最新数据
-                    x1 = float(x[-1])
-                    self.setXRange(x1 - self._follow_span_ms, x1, padding=0.0)
+            elif self.follow_latest and self._follow_span_ms:
+                # 滚轮缩放后：保持用户设定的窗口宽度，右边缘继续跟随最新数据
+                self.setXRange(
+                    latest_x - self._follow_span_ms, latest_x, padding=0.0
+                )
             if self.diff_mode:
                 self._update_diff_readout()
 
@@ -703,23 +784,11 @@ class PlotPage(pg.PlotWidget):
         self.fft_summary.setPos(10, 8)
         self.fft_summary.show()
 
-    def _catch_up_if_needed(self, latest_x: float) -> None:
-        """手动平移后，若最新点已越过可见右边界，就用当前跨度重新跟随最新数据。"""
-        vb = self.getPlotItem().getViewBox()
-        (x0, x1), _ = vb.viewRange()
-        if not math.isfinite(x0) or not math.isfinite(x1) or x1 - x0 <= 1e-9:
-            return
-        if latest_x <= x1 or not math.isfinite(latest_x):
-            return
-        self._follow_span_ms = x1 - x0
-        self.follow_latest = True
-        self.setXRange(latest_x - self._follow_span_ms, latest_x, padding=0.0)
-
     def _fit_view(self, x: np.ndarray, arrays: list[np.ndarray]) -> None:
         """Auto：X 跟随最近一个显示窗口，Y 贴合可见数据并留 8% 边距。
 
-        曲线保留/绘制完整历史，但视图只跟随最近 DISPLAY_POINTS
-        个采样点对应的时间窗（类似 VOFA+ 的滚动跟随），不会把全部历史塞进视野。
+        只把当前视窗的采样点交给曲线，窗口宽度由 display_points 决定，
+        视图外的数据仍在缓冲里，双击 Auto 或拖动即可查看。
         """
         if x.size > self.display_points:
             x0 = float(x[-self.display_points])
@@ -747,9 +816,18 @@ class PlotPage(pg.PlotWidget):
         if self._y_range is None:
             self._y_range = target
         else:
-            lo = self._y_range[0] + (target[0] - self._y_range[0]) * Y_SMOOTH
-            hi = self._y_range[1] + (target[1] - self._y_range[1]) * Y_SMOOTH
-            self._y_range = (lo, hi)
+            lo, hi = self._y_range
+            span = max(hi - lo, 1e-9)
+            # 刻度变化很小时不重设 Y 范围：setYRange 会刷新坐标轴文字，是每帧热点
+            if (
+                abs(target[0] - lo) < span * 0.02
+                and abs(target[1] - hi) < span * 0.02
+            ):
+                return
+            self._y_range = (
+                lo + (target[0] - lo) * Y_SMOOTH,
+                hi + (target[1] - hi) * Y_SMOOTH,
+            )
         self.setYRange(self._y_range[0], self._y_range[1], padding=0.0)
 
     def _rebuild_legend(self) -> None:
@@ -787,14 +865,15 @@ class PlotPage(pg.PlotWidget):
 
     def time_span_ms(self) -> float:
         """可见窗口的时间跨度（只统计当前显示的点数）。"""
-        n = len(self.times)
+        n = self._np_size
         if n < 2:
             return 0.0
         shown = min(self.display_points, n)
-        return abs(self.times[-1] - self.times[n - shown])
+        times = self._np_t()
+        return abs(float(times[-1] - times[n - shown]))
 
     def total_points(self) -> int:
-        return len(self.times)
+        return self._np_size
 
     # ---------- 十字游标 ----------
     def _update_cursor_readout(self, pos: QPointF) -> None:
@@ -939,11 +1018,11 @@ class PlotPage(pg.PlotWidget):
             self._syncing_diff_lines = False
 
     def _visible_time_bounds(self) -> tuple[float | None, float | None]:
-        if not self.times:
+        if not self._np_size:
             return None, None
         # 连续记录虽存完整历史，但游标/测量只对可见窗口操作
-        shown = min(self.display_points, len(self.times))
-        values = list(self.times)[-shown:]
+        shown = min(self.display_points, self._np_size)
+        values = self._np_t()[self._np_size - shown :]
         if len(values) < 3:
             return float(values[0]), float(values[-1])
         margin = max(1, len(values) // 12)
@@ -966,20 +1045,93 @@ class PlotPage(pg.PlotWidget):
             index -= 1
         return index
 
+    def series(self, max_points: int | None = None) -> dict:
+        """返回原始时序缓冲，不经降采样；可限量用于分析。"""
+        names = list(self.channel_names[: self.channel_count])
+        if not self.times:
+            return {"times": np.asarray([], dtype=float), "values": [], "names": names}
+        times = self._np_t().copy()
+        index = None
+        if max_points and len(times) > max_points:
+            index = np.linspace(0, len(times) - 1, max_points, dtype=int)
+            times = times[index]
+        values = []
+        for channel in range(self.channel_count):
+            array = self._np_ch(channel)
+            values.append(array[index] if index is not None else array.copy())
+        return {"times": times, "values": values, "names": names}
+
+    def series_between(
+        self, start_ms: float, end_ms: float, max_points: int = 60000
+    ) -> dict:
+        """按绝对时间取原始数据，供 PID 试验判定；只在点击时调用。"""
+        names = list(self.channel_names[: self.channel_count])
+        empty = {"times": np.asarray([], dtype=float), "values": [], "names": names}
+        if not self.times or self.channel_count <= 0:
+            return empty
+        times = self._np_t()
+        low = int(np.searchsorted(times, float(start_ms), side="left"))
+        high = int(np.searchsorted(times, float(end_ms), side="right"))
+        if high - low < 2:
+            return empty
+        index = np.arange(low, high)
+        if max_points and index.size > max_points:
+            index = index[np.linspace(0, index.size - 1, max_points, dtype=int)]
+        values = [
+            self._np_ch(channel)[index] for channel in range(self.channel_count)
+        ]
+        return {"times": times[index], "values": values, "names": names}
+
+    def cursor_series(self) -> dict:
+        """返回 A/B 游标之间的原始数据。"""
+        names = list(self.channel_names[: self.channel_count])
+        empty = {
+            "times": np.asarray([], dtype=float),
+            "values": [],
+            "names": names,
+            "a": None,
+            "b": None,
+            "cursor_active": False,
+        }
+        if (
+            self.plot_mode != "time"
+            or not self.times
+            or self._diff_times[0] is None
+            or self._diff_times[1] is None
+        ):
+            return empty
+        all_times = self._np_t()
+        start, end = sorted((float(self._diff_times[0]), float(self._diff_times[1])))
+        indices = np.nonzero((all_times >= start) & (all_times <= end))[0]
+        if indices.size < 2:
+            return empty
+        values = [
+            self._np_ch(channel)[indices]
+            for channel in range(self.channel_count)
+        ]
+        return {
+            "times": all_times[indices],
+            "values": values,
+            "names": names,
+            "a": start,
+            "b": end,
+            "cursor_active": True,
+        }
+
     def measurement_data(self) -> dict | None:
         """供测量面板使用：返回 A/B 之间的原始时间与各通道数据。"""
         if self.plot_mode != "time" or not self.times:
             return None
         if self._diff_times[0] is None or self._diff_times[1] is None:
             return None
-        times = np.asarray(list(self.times), dtype=float)
+        times = self._np_t()
         start, end = sorted((float(self._diff_times[0]), float(self._diff_times[1])))
         indices = np.nonzero((times >= start) & (times <= end))[0]
         if indices.size < 2:
             return None
         values: dict[str, np.ndarray] = {}
         for ch in range(self.channel_count):
-            values[self.channel_names[ch]] = np.asarray(self.buffers[ch], dtype=float)[indices]
+            values[self.channel_names[ch]] = self._np_ch(ch)[indices]
         return {
             "times": times[indices],
             "values": values,

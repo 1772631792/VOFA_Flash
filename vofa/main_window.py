@@ -541,10 +541,64 @@ class MainWindow(
     def build_display_panel(self) -> QWidget:
         panel = DisplayWidgetsPanel()
         panel.set_provider(self._display_data)
+        panel.set_series_provider(self._pid_tuning_data)
+        panel.set_trial_series_provider(self._pid_trial_series)
+        panel.set_slider_io(self._pid_slider_specs, self._pid_set_slider)
         return panel
 
     def _display_data(self):
         return self.channel_count, self.channel_names, self.last_values
+
+    def _pid_tuning_data(self) -> dict:
+        """PID 卡片每帧只需要通道名、滑块值与最新采样时刻，判定时再取原始数据。"""
+        page = self.current_page()
+        if page is None:
+            return {
+                "names": [],
+                "sliders": self._slider_values(),
+                "now": None,
+                "paused": True,
+            }
+        return {
+            "names": list(page.channel_names[: page.channel_count]),
+            "sliders": self._slider_values(),
+            "now": float(page.times[-1]) if page.times else None,
+            "paused": bool(getattr(self, "plot_paused", False)),
+        }
+
+    def _pid_trial_series(self, start_ms: float, end_ms: float) -> dict:
+        """PID 试验按需拉取原始数据，避免每帧复制整个缓冲。"""
+        page = self.current_page()
+        if page is None:
+            return {"times": [], "values": [], "names": []}
+        return page.series_between(start_ms, end_ms)
+
+    def _pid_slider_specs(self) -> dict:
+        """PID 自动寻优需要滑块的当前值、量程与步进。"""
+        specs: dict[str, dict] = {}
+        for item in self._command_widgets():
+            if item.kind != "slider":
+                continue
+            specs[item.title] = {
+                "value": float(item.numeric_value()),
+                "min": float(item.vmin),
+                "max": float(item.vmax),
+                "step": abs(float(item.step)),
+                "decimals": int(item.decimals),
+            }
+        return specs
+
+    def _pid_set_slider(self, title: str, value: float) -> bool:
+        """自动寻优写入滑块并立即发送一帧，不受「实时发送」开关影响。"""
+        for item in self._command_widgets():
+            if item.kind != "slider" or item.title != title:
+                continue
+            if item.value_spin is None:
+                return False
+            item.value_spin.setValue(float(value))
+            item.send_requested.emit(item)
+            return True
+        return False
 
     def build_command_drawer(self) -> QWidget:
         drawer = QFrame()

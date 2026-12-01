@@ -97,8 +97,8 @@ class SimulationMixin:
     def _new_pid_state(ch: int) -> dict:
         """二阶对象（质量-弹簧-阻尼）+ 离散 PID 的初始状态。
 
-        二阶对象上 P 决定刚度、D 直接加阻尼，超调变化明显；
-        三路对象阻尼略有差异，曲线不会重合。
+        质量小、阻尼小：闭环约 1 秒收敛，4 秒观察窗内能看到稳定；
+        P 决定刚度、D 直接加阻尼，超调变化明显，三路对象阻尼略有差异。
         """
         return {
             "y": 0.0,
@@ -106,8 +106,9 @@ class SimulationMixin:
             "integral": 0.0,
             "d_filtered": 0.0,
             "u": 0.0,
-            "c": 0.28 + ch * 0.08,  # 对象自然阻尼
-            "k": 0.5,  # 对象自然刚度（无控制器时回到 0）
+            "m": 0.03,  # 等效质量：越小响应越快
+            "c": 0.05 + ch * 0.01,  # 对象自然阻尼
+            "k": 0.05,  # 负载回中刚度（很弱，靠控制器撑住设定值）
         }
 
     def _pid_step(self, dt: float, ch: int) -> float:
@@ -132,7 +133,9 @@ class SimulationMixin:
         state["u"] = u
 
         # 二阶对象：y'' = (u - c*y' - k*y) / m，半隐式欧拉积分
-        accel = u - state["c"] * state["v"] - state["k"] * state["y"]
+        accel = (
+            u - state["c"] * state["v"] - state["k"] * state["y"]
+        ) / state["m"]
         state["v"] += accel * dt
         state["y"] += state["v"] * dt
         return state["y"]
