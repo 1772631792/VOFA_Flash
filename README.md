@@ -34,6 +34,14 @@ VOFA+ Flash 就围绕这两件事做减法——去掉用不到的面板、插�
 | --- | --- |
 | ![FFT 频谱](docs/screenshots/04-fft-spectrum.png) | ![三窗口时域显示](docs/screenshots/05-multiwindow-fft.png) |
 
+| PID 自动寻优 · 设置与记录 | PID 自动寻优 · 运行效果 |
+| --- | --- |
+| ![PID 调参记录表](docs/screenshots/06-pid-tuning-records.png) | ![PID 自动寻优运行效果](docs/screenshots/07-pid-auto-running.png) |
+
+自动寻优放大查看某一轮响应细节：
+
+![PID 阶跃响应细节](docs/screenshots/08-pid-response-detail.png)
+
 ## 和 VOFA+ 是什么关系
 
 这是 **VOFA+ 的精简版**（个人开源项目，非官方、未获授权）：沿用 VOFA+ 的 JustFloat 协议、
@@ -190,6 +198,7 @@ VOFA+ Flash 只占用一路 UART（也可 UDP / TCP），提供**整机外部视
 - 每轮自动记录参数、超调、上升 / 调节时间、稳态偏差、IAE、评分与判定结果，无需手动点「记录」
 - 评分 0~100 与是否达标独立：超调 / 稳态偏差按阈值归一，调节 / 上升时间按本轮窗口占比，未稳定额外加罚
 - 稳定判定前对误差做 50ms 滑动平均，测量噪声不会把调节时间顶到窗口末尾
+- 实际运行效果（记录表、完整界面、放大后的响应细节）见「界面预览」中的 PID 自动寻优截图
 
 ### 变量与导出
 
