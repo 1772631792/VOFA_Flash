@@ -1,4 +1,4 @@
-"""显示控件栏：三轴姿态、阈值状态灯、PID 调参卡片及其悬浮窗口。"""
+"""控件栏：三轴姿态、阈值状态灯、PID 调参卡片及其悬浮窗口。"""
 
 from __future__ import annotations
 
@@ -120,7 +120,7 @@ class TriAxisWidget(QWidget):
 
 
 class TriAxisCard(QFrame):
-    """显示控件卡片：三轴视图 + X/Y/Z 独立通道绑定。"""
+    """控件卡片：三轴视图 + X/Y/Z 独立通道绑定。"""
 
     closed = Signal(object)
     floatRequested = Signal(object)
@@ -771,7 +771,7 @@ DisplayCard = TriAxisCard | ThresholdLampCard | PidTuningCard
 
 
 class FloatingCardWindow(QWidget):
-    """显示控件卡片的临时悬浮宿主；Esc 或关闭时把卡片放回原位置。"""
+    """控件卡片的临时悬浮宿主；Esc 或关闭时把卡片放回原位置。"""
 
     restoreRequested = Signal(object)
 
@@ -780,7 +780,7 @@ class FloatingCardWindow(QWidget):
         self.card = card
         self.setObjectName("floatingCardWindow")
         self.setWindowTitle(
-            f"{getattr(card, 'title_text', '显示控件')} · 悬浮显示"
+            f"{getattr(card, 'title_text', '控件')} · 悬浮显示"
         )
         self.setWindowFlags(Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -803,7 +803,7 @@ class FloatingCardWindow(QWidget):
 
 
 class DisplayWidgetsPanel(QFrame):
-    """左侧显示控件栏：可添加三轴坐标系、阈值状态灯和 PID 调参卡片。"""
+    """左侧控件栏：可添加三轴坐标系、阈值状态灯和 PID 调参卡片。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -815,20 +815,21 @@ class DisplayWidgetsPanel(QFrame):
         self._trial_provider = None
         self._slider_specs_provider = None
         self._slider_writer = None
+        self._pid_bind_channels: tuple[int, int] | None = None
         self.cards: list[DisplayCard] = []
         self._floats: dict[DisplayCard, FloatingCardWindow] = {}
         self._anchors: dict[DisplayCard, tuple[int, QWidget]] = {}
 
         lay = vbox((12, 12, 12, 12), 10)
         head = hbox(spacing=6)
-        head.addWidget(make_label("显示控件", "titleBlue"))
+        head.addWidget(make_label("控件", "titleBlue"))
         head.addStretch(1)
 
         self.add_btn = QToolButton()
         self.add_btn.setObjectName("displayAdd")
         self.add_btn.setIcon(icon("plus", 16, "#2D7EF1"))
         self.add_btn.setFixedSize(28, 28)
-        self.add_btn.setToolTip("添加显示控件")
+        self.add_btn.setToolTip("添加控件")
         self.add_btn.clicked.connect(self._show_add_menu)
         head.addWidget(self.add_btn)
         lay.addLayout(head)
@@ -843,7 +844,7 @@ class DisplayWidgetsPanel(QFrame):
         self.list_widget.setObjectName("displayList")
         self.list_layout = vbox((0, 0, 0, 0), 8)
         self.empty_hint = make_label(
-            "暂无显示控件\n点击右上角 + 添加三轴坐标系、状态灯或 PID 调参", "tinyMuted"
+            "暂无控件\n点击右上角 + 添加三轴坐标系、状态灯或 PID 调参", "tinyMuted"
         )
         self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_hint.setWordWrap(True)
@@ -875,6 +876,39 @@ class DisplayWidgetsPanel(QFrame):
         self._slider_specs_provider = specs_provider
         self._slider_writer = writer
 
+    def set_pid_bind_channels(
+        self, measure_channel: int | None, return_setpoint_channel: int | None = None
+    ) -> None:
+        """模拟模式下新增 PID 卡片时自动绑定的通道；None 表示不自动绑定。"""
+        if measure_channel is None:
+            self._pid_bind_channels = None
+            return
+        self._pid_bind_channels = (
+            int(measure_channel),
+            int(return_setpoint_channel or 0),
+        )
+
+    def _prepare_pid_card_options(self, card: PidTuningCard) -> None:
+        """切模式时可能还没有采样数据，先补齐下拉框选项，避免绑定被重置。"""
+        if not card._channel_names and self._provider is not None:
+            _count, names, _values = self._provider()
+            card._channel_names = list(names)
+        if not card._slider_options and self._slider_specs_provider is not None:
+            card._slider_options = list((self._slider_specs_provider() or {}).keys())
+
+    def bind_pid_cards(
+        self, measure_channel: int, return_setpoint_channel: int
+    ) -> None:
+        """模拟模式把已有 PID 卡片的测量与设定回传通道绑定好。"""
+        for card in self.cards:
+            if not isinstance(card, PidTuningCard):
+                continue
+            self._prepare_pid_card_options(card)
+            card.measure_channel = int(measure_channel)
+            card.return_setpoint_channel = int(return_setpoint_channel)
+            card._refresh_bind_options()
+            card._refresh_labels()
+
     def _load_slider_specs(self) -> dict:
         if self._slider_specs_provider is None:
             return {}
@@ -899,7 +933,44 @@ class DisplayWidgetsPanel(QFrame):
         self._add_card(ThresholdLampCard())
 
     def add_pid_tuning(self) -> None:
-        self._add_card(PidTuningCard())
+        card = PidTuningCard()
+        self._add_card(card)
+        if self._pid_bind_channels is not None:
+            self.bind_pid_cards(*self._pid_bind_channels)
+
+    def ensure_pid_tuning_card(
+        self,
+        measure_channel: int,
+        return_setpoint_channel: int | None,
+        sliders: dict[str, str],
+    ) -> PidTuningCard:
+        """复用已有的 PID 卡片，没有才新建；按模拟 PID 配置一次性绑定好。"""
+        card = next(
+            (item for item in self.cards if isinstance(item, PidTuningCard)), None
+        )
+        if card is None:
+            card = PidTuningCard()
+            card._auto_pid_mode_card = True
+            self._add_card(card)
+        # 刚切换模式时还没有采样数据，先用完整通道名/滑块名填下拉框，
+        # 否则 _sync_bindings() 会把刚设置的绑定重置成「不绑定」。
+        self._prepare_pid_card_options(card)
+        card.measure_channel = int(measure_channel)
+        card.return_setpoint_channel = return_setpoint_channel
+        card.slider_setpoint = sliders.get("setpoint")
+        card.slider_p = sliders.get("P")
+        card.slider_i = sliders.get("I")
+        card.slider_d = sliders.get("D")
+        card._refresh_bind_options()
+        card._refresh_labels()
+        return card
+
+    def remove_auto_pid_tuning_card(self) -> None:
+        for card in list(self.cards):
+            if isinstance(card, PidTuningCard) and getattr(
+                card, "_auto_pid_mode_card", False
+            ):
+                self.remove_card(card)
 
     def _add_card(self, card: DisplayCard) -> None:
         card.closed.connect(self.remove_card)

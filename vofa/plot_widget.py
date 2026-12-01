@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import math
+import time
 from collections import deque
 from itertools import islice
 
@@ -33,6 +34,7 @@ def _font(family: str, size: int, bold: bool = False) -> QFont:
 
 MAX_CHANNELS = 8
 DT_MS = 1.0
+X_RANGE_TOL = 0.08  # X 范围变化小于当前跨度 8% 时不重设，放大后跟随仍流畅
 DISPLAY_POINTS = 1200
 Y_SMOOTH = 0.45
 
@@ -358,8 +360,11 @@ class PlotPage(pg.PlotWidget):
         self._filled = [False] * MAX_CHANNELS
         self._drawn = False
         self._y_range: tuple[float, float] | None = None
+        self._x_range: tuple[float, float] | None = None
         self._last_mouse: QPointF | None = None
         self._last_mouse_time: float | None = None
+        self._readout_html = ""
+        self._readout_refresh_at = 0.0
 
         plot.getViewBox().sigRangeChangedManually.connect(self._on_manual_range)
 
@@ -477,6 +482,7 @@ class PlotPage(pg.PlotWidget):
         self._x = None
         self._ys = [None] * MAX_CHANNELS
         self._y_range = None
+        self._x_range = None
         for curve in self.curves:
             curve.setData([], [])
         self._filled = [False] * MAX_CHANNELS
@@ -546,6 +552,7 @@ class PlotPage(pg.PlotWidget):
             return
         self.plot_mode = mode
         self._y_range = None
+        self._x_range = None
         self._x = None
         self._ys = [None] * MAX_CHANNELS
         self._hide_cursor_readout()
@@ -571,6 +578,7 @@ class PlotPage(pg.PlotWidget):
             return
         self.fft_settings["scale"] = scale
         self._y_range = None
+        self._x_range = None
         if self.plot_mode == "fft":
             self.getPlotItem().setLabel("left", self._fft_y_label())
             self.refresh()
@@ -587,6 +595,7 @@ class PlotPage(pg.PlotWidget):
             return
         self.auto_scale = enabled
         self._y_range = None
+        self._x_range = None
         if enabled:
             self.follow_latest = True
             self._follow_span_ms = None
@@ -608,6 +617,8 @@ class PlotPage(pg.PlotWidget):
             self.auto_scale = False
             self._y_range = None
             self.autoScaleRequested.emit(False)
+        # 视图已由滚轮/拖动改变，缓存当前范围，后续刷新不必重复 setXRange
+        self._x_range = (x0, x1)
         # 缩放/平移后立刻按新视窗重绘，暂停时也能看到更新
         self.refresh()
 
@@ -690,6 +701,7 @@ class PlotPage(pg.PlotWidget):
         latest_x = float(all_times[-1] - base)
 
         arrays: list[np.ndarray | None] = [None] * MAX_CHANNELS
+        was_filled = list(self._filled)
         for i in range(MAX_CHANNELS):
             buf = self.buffers[i]
             if i < self.channel_count and self.visible[i] and len(buf) >= n:
@@ -708,7 +720,8 @@ class PlotPage(pg.PlotWidget):
             drawn = False
             for i, y in enumerate(arrays):
                 if y is None:
-                    self.curves[i].setData([], [])
+                    if was_filled[i]:
+                        self.curves[i].setData([], [])
                     continue
                 self.curves[i].setData(x, y)
                 drawn = True
@@ -720,17 +733,19 @@ class PlotPage(pg.PlotWidget):
                 self._fit_view(x, [a for a in arrays if a is not None])
             elif self.follow_latest and self._follow_span_ms:
                 # 滚轮缩放后：保持用户设定的窗口宽度，右边缘继续跟随最新数据
-                self.setXRange(
-                    latest_x - self._follow_span_ms, latest_x, padding=0.0
-                )
+                self._set_x_range(latest_x - self._follow_span_ms, latest_x)
             if self.diff_mode:
                 self._update_diff_readout()
 
         self._rebuild_legend()
-        self._place_watermark()
 
-        # 数据刷新时同步更新鼠标所指位置的读数
-        if self._last_mouse is not None and self._readout.isVisible():
+        # 数据刷新时低频同步鼠标读数；鼠标移动事件仍即时更新
+        if (
+            self._last_mouse is not None
+            and self._readout.isVisible()
+            and time.monotonic() - self._readout_refresh_at >= 0.04
+        ):
+            self._readout_refresh_at = time.monotonic()
             self._update_cursor_readout(self._last_mouse)
 
     def _draw_fft(self, times: np.ndarray, arrays: list[np.ndarray | None]) -> None:
@@ -784,6 +799,17 @@ class PlotPage(pg.PlotWidget):
         self.fft_summary.setPos(10, 8)
         self.fft_summary.show()
 
+    def _set_x_range(self, x0: float, x1: float) -> None:
+        """X 范围变化很小时跳过 setXRange，避免每帧刷新坐标轴文字。"""
+        span = max(abs(float(x1) - float(x0)), 1e-9)
+        cached = self._x_range
+        if cached is not None:
+            tol = span * X_RANGE_TOL
+            if abs(cached[0] - x0) <= tol and abs(cached[1] - x1) <= tol:
+                return
+        self._x_range = (float(x0), float(x1))
+        self.setXRange(self._x_range[0], self._x_range[1], padding=0.0)
+
     def _fit_view(self, x: np.ndarray, arrays: list[np.ndarray]) -> None:
         """Auto：X 跟随最近一个显示窗口，Y 贴合可见数据并留 8% 边距。
 
@@ -797,14 +823,13 @@ class PlotPage(pg.PlotWidget):
         x1 = float(x[-1])
         if not math.isfinite(x0) or not math.isfinite(x1) or x1 - x0 <= 1e-9:
             x0, x1 = x0 - 1.0, x1 + 1.0
-        self.setXRange(x0, x1, padding=0.0)
+        self._set_x_range(x0, x1)
 
         if not arrays:
             return
-        # Y 也只按可见窗口计算，避免很早以前的大范围把当前曲线压扁
-        arrs = [a[-self.display_points:] for a in arrays]
-        ymin = min(float(np.min(a)) for a in arrs)
-        ymax = max(float(np.max(a)) for a in arrs)
+        # arrays 已是当前视窗数据，不需要再按 display_points 重复切片
+        ymin = min(float(np.min(a)) for a in arrays)
+        ymax = max(float(np.max(a)) for a in arrays)
         if not math.isfinite(ymin) or not math.isfinite(ymax):
             return
         if ymax - ymin <= 1e-9:
@@ -920,14 +945,17 @@ class PlotPage(pg.PlotWidget):
         axis_name = "f" if self.plot_mode == "fft" else "t"
         unit = "Hz" if self.plot_mode == "fft" else "ms"
         digits = ".2f" if self.plot_mode == "fft" else ".1f"
-        self._readout.setText(
+        html = (
             f"<div style='color:#93A2B5'>{axis_name} = "
             f"{float(x[index]):{digits}} {unit}</div>"
             "<table cellspacing='0' cellpadding='1'>"
             + "".join(rows)
             + "</table>"
         )
-        self._readout.adjustSize()
+        if html != self._readout_html:
+            self._readout.setText(html)
+            self._readout.adjustSize()
+            self._readout_html = html
         width = self._readout.width()
         height = self._readout.height()
         px = pos.x() + 16
@@ -943,6 +971,7 @@ class PlotPage(pg.PlotWidget):
         if not hasattr(self, "_readout"):
             return
         self._readout.hide()
+        self._readout_html = ""
         self._vline.setVisible(False)
         self._hline.setVisible(False)
 
@@ -1251,6 +1280,7 @@ class PlotPage(pg.PlotWidget):
             self._follow_span_ms = None
             self._last_manual_span = None
             self._y_range = None
+            self._x_range = None
             self.refresh()
             self.autoScaleRequested.emit(True)
             ev.accept()

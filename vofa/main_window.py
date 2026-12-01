@@ -52,7 +52,12 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from .constants import DEMO_CHANNELS, ENGINES, INTERFACES, apply_dark_titlebar
+from .constants import (
+    ENGINES,
+    INTERFACES,
+    PID_DEMO_CHANNELS,
+    apply_dark_titlebar,
+)
 from .settings import (
     load_dark_setting, load_setting, save_dark_setting, save_setting,
 )
@@ -136,10 +141,10 @@ class MainWindow(
         self._demo_last_step_ms = 0.0
         self._pid_gains = (2.5, 0.3, 0.25)  # P / I / D：默认留可见超调，D 调大可压掉
         self._last_pid_gains = self._pid_gains
-        self._pid_target = 1.0  # 设定值，由 PID 组的“目标”滑块驱动
+        self._pid_target = 0.0  # 设定值，由 PID 组的“目标”滑块驱动；演示范围 0~2
         self._last_pid_target: float | None = None
         self._pid_group = "PID"
-        self._pid_states = [self._new_pid_state(ch) for ch in range(DEMO_CHANNELS)]
+        self._pid_states = [self._new_pid_state(ch) for ch in range(PID_DEMO_CHANNELS)]
         self.record_unlimited = True  # 默认一直记录，视图只跟随最新窗口
         self.channel_names = [f"I{i}" for i in range(MAX_CHANNELS)]
         self.channel_colors = list(CHANNEL_COLORS)
@@ -529,7 +534,7 @@ class MainWindow(
         self.btn_widgets.setIconSize(QSize(24, 24))
         self.btn_widgets.setCheckable(True)
         self.btn_widgets.setChecked(False)
-        self.btn_widgets.setToolTip("显示控件")
+        self.btn_widgets.setToolTip("控件")
         self.btn_widgets.clicked.connect(self.toggle_display_panel)
         lay.addWidget(self.btn_widgets, 0, Qt.AlignHCenter)
 

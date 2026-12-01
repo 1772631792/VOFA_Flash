@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import math
+import random
 import time
 
 import numpy as np
@@ -40,270 +41,13 @@ STATE_ERROR = "error"
 AXES = ("P", "I", "D")
 
 
-def _integral(y: np.ndarray, x: np.ndarray) -> float:
-    if hasattr(np, "trapezoid"):
-        return float(np.trapezoid(y, x))
-    return float(np.trapz(y, x))
-
-
-def _mad(values: np.ndarray) -> float:
-    """中位绝对偏差，用来估计抖动而不被单个尖峰带偏。"""
-    if len(values) < 2:
-        return 0.0
-    median = float(np.median(values))
-    return float(1.4826 * np.median(np.abs(values - median)))
-
-
-def find_step_index(
-    setpoint: np.ndarray,
-    fraction: float = 0.1,
-    min_points: int = 12,
-) -> tuple[int, float, float]:
-    """找进入当前设定值平台的最近一次显著变化。
-
-    逐点比较「前窗均值」与「后窗均值」，不再按固定步长抽样：
-    抽样一旦跨过阶跃那一帧，旧实现就会漏判并退化成固定索引。
-    """
-    values = np.asarray(setpoint, dtype=float)
-    count = len(values)
-    if count < min_points:
-        raise ValueError("采样点不足")
-    window = max(2, min(count // 5, 50))
-    if 2 * window >= count:
-        window = max(2, count // 3)
-
-    goal = float(np.median(values[-window:]))
-    first = float(np.median(values[:window]))
-    noise = max(_mad(np.diff(values[-window:])), 1e-9)
-    scale = max(
-        float(np.percentile(values, 95) - np.percentile(values, 5)),
-        abs(goal - first),
-        1e-6,
-    )
-    threshold = max(noise * 4.0, abs(fraction) * scale)
-    tol = max(noise * 4.0, scale * 0.02)
-
-    index = np.arange(window, count - window + 1)
-    if index.size:
-        centered = values - goal
-        csum = np.concatenate(([0.0], np.cumsum(centered)))
-        csq = np.concatenate(([0.0], np.cumsum(centered * centered)))
-        pre_sum = csum[index] - csum[index - window]
-        post_sum = csum[index + window] - csum[index]
-        pre_mean = pre_sum / window
-        post_mean = post_sum / window
-        pre_var = (csq[index] - csq[index - window]) / window - pre_mean * pre_mean
-        post_var = (csq[index + window] - csq[index]) / window - post_mean * post_mean
-        delta = np.abs(pre_mean)
-        ok = (
-            (np.abs(post_mean) <= tol)
-            & (np.sqrt(np.maximum(pre_var, 0.0)) <= tol)
-            & (np.sqrt(np.maximum(post_var, 0.0)) <= tol)
-            & (delta >= threshold)
-        )
-        if ok.any():
-            best = int(np.argmax(np.where(ok, delta, -1.0)))
-            baseline = goal + float(pre_mean[best])
-            step_index = int(index[best])
-            sign = float(np.sign(goal - baseline) or 1.0)
-            start = max(0, step_index - window)
-            end = min(count, step_index + window)
-            crossed = np.flatnonzero(
-                sign * (values[start:end] - baseline)
-                >= abs(fraction) * abs(goal - baseline)
-            )
-            return (start + int(crossed[0]) if len(crossed) else step_index), baseline, goal
-
-    if abs(goal - first) < threshold:
-        raise ValueError("区间内没有设定值变化")
-    # 退化路径：设定值是缓慢爬升时，从起点找第一次越过 10% 幅值的点
-    amplitude = goal - first
-    sign = float(np.sign(amplitude) or 1.0)
-    crossed = np.flatnonzero(
-        sign * (values - first) >= abs(fraction) * abs(amplitude)
-    )
-    step_index = int(crossed[0]) if len(crossed) else window
-    return step_index, first, goal
-
-
-def _causal_mean(values: np.ndarray, window: int) -> np.ndarray:
-    """因果滑动平均：窗口只向过去取，末端不会被补零拉低。"""
-    window = max(1, int(window))
-    if window <= 1 or values.size <= 1:
-        return values
-    cs = np.cumsum(np.concatenate(([0.0], values)))
-    idx = np.arange(1, values.size + 1)
-    start = np.maximum(0, idx - window)
-    return (cs[idx] - cs[start]) / (idx - start)
-
-
-def evaluate_trial(
-    times,
-    setpoint,
-    feedback,
-    target: float | None = None,
-    band_pct: float = 2.0,
-    min_points: int = 12,
-    initial_value: float | None = None,
-) -> dict:
-    """判定一轮试验：只分析本轮开始后设定值变化引起的反馈响应。
-
-    setpoint 为 None 时使用 target（设定值滑块当前值）作为恒定目标，
-    此时要求本轮反馈确实从别处运动到该目标；initial_value 可显式指定初值，
-    自动寻优用它传入已知的基线设定值，避免窗口内没有基线数据时误判。
-    """
-    t = np.asarray(times, dtype=float)
-    fb = np.asarray(feedback, dtype=float)
-    sp = None if setpoint is None else np.asarray(setpoint, dtype=float)
-    count = len(t)
-    if count < min_points:
-        raise ValueError("本轮数据不足，等波形跑一会儿再记录")
-    if len(fb) != count or (sp is not None and len(sp) != count):
-        raise ValueError("通道长度不一致")
-    if not np.all(np.isfinite(t)) or not np.all(np.isfinite(fb)):
-        raise ValueError("数据包含无效值")
-    if sp is not None and not np.all(np.isfinite(sp)):
-        raise ValueError("设定值通道包含无效值")
-    if not np.all(np.diff(t) > 0):
-        raise ValueError("时间戳不是递增的")
-
-    if sp is not None:
-        try:
-            step_idx, _, goal = find_step_index(sp)
-        except ValueError:
-            raise ValueError("区间内没有检测到设定值变化") from None
-        pre = fb[:step_idx]
-        initial = (
-            float(np.median(pre))
-            if pre.size
-            else float(np.median(fb[: max(1, min(5, count))]))
-        )
-        if step_idx < max(2, int(count * 0.02)):
-            raise ValueError("设定值变化太早，缺少阶跃前的基线数据")
-        step_time = float(t[step_idx])
-    else:
-        if target is None:
-            raise ValueError("未绑定设定值：请绑定目标滑块或设定值通道")
-        step_idx = 0
-        goal = float(target)
-        head = fb[: max(3, int(count * 0.05))]
-        initial = float(np.median(head)) if head.size else float(fb[0])
-        if initial_value is not None:
-            initial = float(initial_value)
-        step_time = float(t[0])
-
-    tr = (t[step_idx:] - t[step_idx]) / 1000.0
-    post_fb = fb[step_idx:]
-    sign = float(np.sign(goal - initial) or 1.0)
-    amplitude = abs(goal - initial)
-    if amplitude < 1e-9:
-        raise ValueError("设定值与当前测量值相同，无法判定")
-    if tr[-1] < 0.02:
-        raise ValueError("阶跃后数据太短，等波形跑完再记录")
-
-    overshoot = max(0.0, float(np.max(sign * (post_fb - goal)) / amplitude * 100.0))
-    projection = sign * (post_fb - initial)
-    crossings: list[float] = []
-    for frac in (0.1, 0.9):
-        found = np.flatnonzero(projection >= frac * amplitude)
-        crossings.append(float(tr[found[0]]) if len(found) else float("nan"))
-    rise = (
-        crossings[1] - crossings[0]
-        if all(math.isfinite(x) for x in crossings)
-        else float("nan")
-    )
-
-    err = goal - post_fb
-    # 测量噪声会周期性顶破稳定带，判定前按 50ms 做因果滑动平均；
-    # 因果窗口只向过去取，末端不会被补零拉低，避免误判成提前稳定。
-    dt_ms = float(np.median(np.diff(t))) if count > 1 else 1.0
-    smooth = max(1, min(400, int(round(50.0 / max(dt_ms, 1e-6)))))
-    err_judge = _causal_mean(err, smooth)
-    band = amplitude * max(band_pct, 0.01) / 100.0
-    bad = np.flatnonzero(np.abs(err_judge) > band)
-    settle_idx = int(bad[-1] + 1) if len(bad) else 0
-    settling = float(tr[settle_idx]) if settle_idx < len(tr) else float("nan")
-    stable = math.isfinite(settling) and (tr[-1] - settling) >= max(
-        0.3, tr[-1] * 0.05
-    )
-
-    tail_start = max(1, int(len(tr) * 2 / 3))
-    tail = slice(tail_start, None)
-    steady_error = float(np.mean(np.abs(err_judge[tail])))
-    steady_pct = steady_error / amplitude * 100.0
-    iae = _integral(np.abs(err), tr)
-    iae_pct = iae / amplitude * 100.0
-    moved = np.flatnonzero(projection >= amplitude * 0.02)
-    delay = float(tr[moved[0]]) if len(moved) else float("nan")
-
-    return {
-        "initial": initial,
-        "goal": goal,
-        "amplitude": amplitude,
-        "step_time_ms": step_time,
-        "rise_s": rise,
-        "settling_s": settling,
-        "overshoot_pct": overshoot,
-        "steady_error": steady_error,
-        "steady_pct": steady_pct,
-        "iae": iae,
-        "iae_pct": iae_pct,
-        "delay_s": delay,
-        "stable": stable,
-        "duration_s": float(tr[-1]),
-        "n": int(count - step_idx),
-    }
-
-
-def trial_reason(
-    metrics: dict,
-    max_overshoot: float,
-    max_steady_pct: float,
-) -> tuple[bool, str]:
-    """按阈值判定一轮试验是否有效。"""
-    if not metrics.get("stable"):
-        return False, "未稳定"
-    if float(metrics.get("overshoot_pct", 0.0)) > max_overshoot:
-        return False, "超调超限"
-    if float(metrics.get("steady_pct", 0.0)) > max_steady_pct:
-        return False, "稳态偏差超限"
-    return True, "有效"
-
-
-def trial_score(
-    metrics: dict,
-    max_overshoot: float,
-    max_steady_pct: float,
-) -> float:
-    """绝对评分 0~100，不依赖同批记录，自动寻优可以直接用它比较两轮。
-
-    超调、稳态偏差按「实际值 / 阈值」计，调节与上升时间按本轮窗口占比计，
-    未稳定额外加罚；分数对指标单调，越接近 100 越好。
-    """
-    duration = max(float(metrics.get("duration_s") or 0.0), 0.2)
-    overshoot = max(float(metrics.get("overshoot_pct", 0.0)), 0.0)
-    steady = max(float(metrics.get("steady_pct", 0.0)), 0.0)
-    settling = metrics.get("settling_s")
-    rise = metrics.get("rise_s")
-    settle_ratio = (
-        float(settling) / duration
-        if settling is not None and math.isfinite(float(settling))
-        else 1.0
-    )
-    rise_ratio = (
-        float(rise) / duration
-        if rise is not None and math.isfinite(float(rise))
-        else 1.0
-    )
-    cost = (
-        overshoot / max(max_overshoot, 1e-6)
-        + steady / max(max_steady_pct, 1e-6)
-        + 0.6 * max(settle_ratio, 0.0)
-        + 0.3 * max(rise_ratio, 0.0)
-    )
-    if not metrics.get("stable"):
-        cost += 0.6
-    return 100.0 * math.exp(-cost / 2.5)
+from ..pid_analysis import (
+    evaluate_trial,
+    find_step_index,
+    random_restart_params,
+    trial_reason,
+    trial_score,
+)
 
 
 class PidTuningCard(QFrame):
@@ -359,10 +103,18 @@ class PidTuningCard(QFrame):
         self._auto_tested: set[tuple] = set()
         self._auto_scale = 1.0
         self._auto_steps: dict[str, float] = {}
+        self._auto_safe_bounds: dict[str, tuple[float, float]] = {}
+        self._auto_restarts_left = 0
+        self._auto_restart_count = 0
+        self._auto_rng = random.Random()
         self._auto_count = 0
         self._auto_settings: dict | None = None
         self._auto_last_now: float | None = None
         self._auto_progress_at = 0.0
+        self._auto_hold = False
+        self._auto_holding = False
+        self._auto_pause_remaining = 0.0
+        self._auto_pause_reason = ""
 
         lay = vbox((10, 8, 10, 10), 6)
         head = hbox(spacing=6)
@@ -431,6 +183,7 @@ class PidTuningCard(QFrame):
         self.result_label.setWordWrap(True)
         lay.addWidget(self.result_label)
 
+        auto_actions = hbox(spacing=6)
         self.auto_btn = QPushButton("自动寻优")
         self.auto_btn.setObjectName("pidAuto")
         self.auto_btn.setToolTip(
@@ -438,7 +191,14 @@ class PidTuningCard(QFrame):
         )
         self.auto_btn.setFixedHeight(28)
         self.auto_btn.clicked.connect(self.toggle_auto)
-        lay.addWidget(self.auto_btn)
+        auto_actions.addWidget(self.auto_btn, 2)
+        self.auto_pause_btn = QPushButton("暂停寻优")
+        self.auto_pause_btn.setToolTip("冻结当前轮次的剩余时间；继续后从原阶段接着跑")
+        self.auto_pause_btn.setFixedHeight(28)
+        self.auto_pause_btn.setEnabled(False)
+        self.auto_pause_btn.clicked.connect(self.toggle_auto_hold)
+        auto_actions.addWidget(self.auto_pause_btn, 1)
+        lay.addLayout(auto_actions)
 
         self.setLayout(lay)
         self._refresh_bind_options()
@@ -519,7 +279,7 @@ class PidTuningCard(QFrame):
 
     # ---------- 数据 ----------
     def update_data(self, count: int, names: list[str], values: list[float]) -> None:
-        """逐帧数值由 update_series 提供；保留接口以兼容显示控件面板。"""
+        """逐帧数值由 update_series 提供；保留接口以兼容控件面板。"""
 
     def set_dark(self, dark: bool) -> None:
         self._dark = bool(dark)
@@ -636,7 +396,7 @@ class PidTuningCard(QFrame):
 
     # ---------- 自动寻优 ----------
     def set_slider_io(self, specs_provider, writer) -> None:
-        """读取滑块量程并写入参数；由显示控件面板注入。"""
+        """读取滑块量程并写入参数；由控件面板注入。"""
         self._specs_provider = specs_provider
         self._slider_writer = writer
 
@@ -688,10 +448,52 @@ class PidTuningCard(QFrame):
             return
         self._start_auto(dialog.settings())
 
+    def toggle_auto_hold(self) -> None:
+        """手动冻结/恢复当前轮次；与全局波形暂停互不覆盖。"""
+        if not self._auto_active:
+            return
+        if self._auto_hold:
+            self._auto_hold = False
+            if not self._paused:
+                self._resume_auto()
+        else:
+            self._auto_hold = True
+            self._hold_auto("手动暂停")
+        self._set_auto_style(True)
+        self._refresh_labels()
+
+    def _hold_auto(self, reason: str) -> None:
+        if self._auto_holding:
+            return
+        self._auto_pause_remaining = max(
+            0.0, self._auto_deadline - float(self._now or 0.0)
+        )
+        self._auto_holding = True
+        self._auto_pause_reason = reason
+
+    def _resume_auto(self) -> None:
+        if not self._auto_holding:
+            return
+        self._auto_deadline = float(self._now or 0.0) + self._auto_pause_remaining
+        self._auto_holding = False
+        self._auto_pause_reason = ""
+        self._auto_pause_remaining = 0.0
+        self._auto_progress_at = time.monotonic()
+
     def _start_auto(self, settings: dict) -> None:
         specs = self._slider_specs()
+        setpoint_spec = specs.get(self.slider_setpoint or "", {})
+        sp_low = float(setpoint_spec.get("min", -1e9))
+        sp_high = float(setpoint_spec.get("max", 1e9))
+        for key in ("base_sp", "target_sp"):
+            value = float(settings.get(key, 0.0))
+            if not sp_low <= value <= sp_high:
+                self._fail(f"{key} 超出目标滑块量程")
+                return
+
         base_params: dict[str, float] = {}
         self._auto_steps = {}
+        self._auto_safe_bounds = {}
         for axis, title in (
             ("P", self.slider_p),
             ("I", self.slider_i),
@@ -706,9 +508,17 @@ class PidTuningCard(QFrame):
                 step = abs(float(spec.get("step", 0.0)))
             else:
                 low, high, step = 0.0, 1e9, 0.0
-            value = min(max(value, low), high)
+            safe_low = float(settings.get(f"safe_{axis}_min", low))
+            safe_high = float(settings.get(f"safe_{axis}_max", high))
+            safe_low = min(max(safe_low, low), high)
+            safe_high = min(max(safe_high, low), high)
+            if safe_low > safe_high:
+                self._fail(f"{axis} 安全范围无效")
+                return
+            self._auto_safe_bounds[axis] = (safe_low, safe_high)
+            value = min(max(value, safe_low), safe_high)
             base_params[axis] = value
-            span = max(high - low, 1e-9)
+            span = max(safe_high - safe_low, 1e-9)
             step_size = max(
                 abs(value) * float(settings.get("step_pct", 25.0)) / 100.0,
                 span * 0.03,
@@ -725,6 +535,13 @@ class PidTuningCard(QFrame):
         self._auto_best_key = None
         self._auto_candidate = dict(base_params)
         self._auto_tested.add(self._param_key(base_params))
+        self._auto_restarts_left = max(0, int(settings.get("restarts", 0)))
+        self._auto_restart_count = 0
+        self._auto_rng = random.Random()
+        self._auto_hold = False
+        self._auto_holding = False
+        self._auto_pause_remaining = 0.0
+        self._auto_pause_reason = ""
         self._auto_active = True
         self._auto_phase = "settle"
         self._auto_deadline = 0.0
@@ -769,12 +586,22 @@ class PidTuningCard(QFrame):
         if self._now != self._auto_last_now:
             self._auto_last_now = self._now
             self._auto_progress_at = time.monotonic()
-        elif not self._paused and time.monotonic() - self._auto_progress_at > 5.0:
+        elif (
+            not self._paused
+            and not self._auto_hold
+            and time.monotonic() - self._auto_progress_at > 5.0
+        ):
             self._auto_stop("数据中断 · 自动寻优停止", STATE_ERROR)
             return
-        if self._paused:
+        if self._paused or self._auto_hold:
+            reason = "波形暂停" if self._paused else "手动暂停"
+            if self._paused and self._auto_hold:
+                reason = "波形暂停 · 手动暂停"
+            self._hold_auto(reason)
             self._refresh_labels()
             return
+        if self._auto_holding:
+            self._resume_auto()
         if self._auto_phase == "settle":
             if self._now >= self._auto_deadline:
                 self._begin_auto_step()
@@ -828,6 +655,8 @@ class PidTuningCard(QFrame):
             return
         candidate = self._next_candidate()
         if candidate is None:
+            candidate = self._restart_candidate()
+        if candidate is None:
             self._auto_stop("参数已收敛", STATE_OK)
             return
         self._apply_auto_candidate(candidate)
@@ -863,9 +692,8 @@ class PidTuningCard(QFrame):
             "I": self.slider_i,
             "D": self.slider_d,
         }[axis]
+        low, high = self._auto_safe_bounds.get(axis, (-1e9, 1e9))
         spec = self._slider_specs().get(title or "", {})
-        low = float(spec.get("min", -1e9))
-        high = float(spec.get("max", 1e9))
         value = base[axis] + sign * self._auto_steps.get(axis, 0.0) * self._auto_scale
         value = min(max(value, low), high)
         decimals = int(spec.get("decimals", 4))
@@ -880,6 +708,36 @@ class PidTuningCard(QFrame):
     def _param_key(params: dict[str, float]) -> tuple:
         return tuple(round(float(params[axis]), 9) for axis in AXES)
 
+    def _restart_candidate(self) -> dict | None:
+        if self._auto_restarts_left <= 0 or not self._auto_safe_bounds:
+            return None
+        specs = self._slider_specs()
+        decimals = {
+            axis: int(
+                specs.get(title or "", {}).get("decimals", 4)
+            )
+            for axis, title in (
+                ("P", self.slider_p),
+                ("I", self.slider_i),
+                ("D", self.slider_d),
+            )
+        }
+        candidate = random_restart_params(
+            self._auto_best_params,
+            self._auto_safe_bounds,
+            self._auto_steps,
+            decimals,
+            self._auto_tested,
+            self._auto_rng,
+        )
+        if candidate is None:
+            return None
+        self._auto_restarts_left -= 1
+        self._auto_restart_count += 1
+        self._auto_scale = 1.0
+        self._auto_tested.add(self._param_key(candidate))
+        return candidate
+
     def _auto_stop(self, message: str, kind: str) -> None:
         was_best = self._auto_best_params if kind == STATE_OK else {}
         self._auto_active = False
@@ -888,6 +746,10 @@ class PidTuningCard(QFrame):
         self._auto_last_now = None
         self._start_params = {}
         self._auto_count = 0
+        self._auto_hold = False
+        self._auto_holding = False
+        self._auto_pause_remaining = 0.0
+        self._auto_pause_reason = ""
         self._set_auto_style(False)
         self._set_controls_locked(False)
         if was_best:
@@ -912,6 +774,10 @@ class PidTuningCard(QFrame):
 
     def _set_auto_style(self, running: bool) -> None:
         self.auto_btn.setText("停止寻优" if running else "自动寻优")
+        self.auto_pause_btn.setEnabled(running)
+        self.auto_pause_btn.setText(
+            "继续寻优" if running and self._auto_hold else "暂停寻优"
+        )
         self.auto_btn.setProperty("running", "true" if running else "false")
         style = self.auto_btn.style()
         style.unpolish(self.auto_btn)
@@ -933,20 +799,31 @@ class PidTuningCard(QFrame):
         total = int(settings.get("max_trials", 18))
         params = self._auto_candidate
         head = f"自动寻优 {self._auto_count + 1}/{total}"
-        if self._paused:
-            self._state = "自动寻优已暂停 · 波形暂停"
+        restarts = int(settings.get("restarts", 0))
+        if restarts:
+            head += f" · 重启 {self._auto_restart_count}/{restarts}"
+        paused = self._paused or self._auto_hold or self._auto_holding
+        remaining_ms = (
+            self._auto_pause_remaining
+            if paused
+            else self._auto_deadline - (self._now or 0.0)
+        )
+        left = max(0.0, remaining_ms) / 1000.0
+        if paused:
+            reason = self._auto_pause_reason or (
+                "波形暂停" if self._paused else "手动暂停"
+            )
+            self._state = f"{head} · 已暂停（{reason}）· 剩余 {left:.1f}s"
             self._kind = STATE_ERROR
         elif self._auto_phase == "settle":
-            left = max(0.0, self._auto_deadline - (self._now or 0.0)) / 1000.0
             self._state = f"{head} · 基线静置 {left:.1f}s"
             self._kind = STATE_ARMED
         elif self._auto_phase == "step":
-            left = max(0.0, self._auto_deadline - (self._now or 0.0)) / 1000.0
             self._state = f"{head} · 阶跃观察 {left:.1f}s"
             self._kind = STATE_ARMED
-        color = "#2d7ef1" if not self._paused else "#c74b5c"
-        if self._color_kind != ("auto", self._paused):
-            self._color_kind = ("auto", self._paused)
+        color = "#2d7ef1" if not paused else "#c74b5c"
+        if self._color_kind != ("auto", paused):
+            self._color_kind = ("auto", paused)
             self.status_label.setStyleSheet(f"color: {color}; font-weight: 700;")
         self.status_label.setText(self._state)
 
@@ -1106,7 +983,8 @@ class PidAutoDialog(QDialog):
         self.setWindowTitle("自动寻优设置")
         self.setMinimumWidth(460)
 
-        spec = (card._slider_specs() or {}).get(card.slider_setpoint or "", {})
+        specs = card._slider_specs() or {}
+        spec = specs.get(card.slider_setpoint or "", {})
         low = float(spec.get("min", -1e6))
         high = float(spec.get("max", 1e6))
         step = abs(float(spec.get("step", 0.1))) or 0.1
@@ -1116,18 +994,25 @@ class PidAutoDialog(QDialog):
         lay = vbox((14, 12, 14, 14), 8)
         hint = make_label(
             "每轮自动写入一组 P/I/D，再让设定值在「从」和「到」之间循环：先回到起点静置，"
-            "再阶跃到终点并记录。评分越接近 100 越好；搜索从当前参数出发，逐步试探 ±步长"
-            "并在无改进时缩小步长。P/I/D 的可调范围取自对应滑块的量程。",
+            "再阶跃到终点并记录。评分越接近 100 越好；搜索从当前参数出发，逐步试探 ±步长，"
+            "收敛后可随机换起点继续。P/I/D 只会写入下方安全范围内的值，点「开始寻优」后直接执行。",
             "tinyMuted",
         )
         hint.setWordWrap(True)
         lay.addWidget(hint)
 
-        def make_spin(value: float, lo: float, hi: float, suffix: str = "", digits: int = 2):
+        def make_spin(
+            value: float,
+            lo: float,
+            hi: float,
+            suffix: str = "",
+            digits: int = 2,
+            single_step: float | None = None,
+        ):
             spin = QDoubleSpinBox()
             spin.setRange(lo, hi)
             spin.setDecimals(digits)
-            spin.setSingleStep(step)
+            spin.setSingleStep(step if single_step is None else single_step)
             if suffix:
                 spin.setSuffix(suffix)
             spin.setValue(value)
@@ -1148,6 +1033,40 @@ class PidAutoDialog(QDialog):
         range_row.addWidget(self.target_spin, 1)
         range_row.addWidget(make_label("设定值到"))
         lay.addLayout(range_row)
+
+        lay.addWidget(make_label("P/I/D 安全范围 · 自动寻优不会写入范围外的值", "tinyMuted"))
+        self.safe_spins: dict[str, tuple[QDoubleSpinBox, QDoubleSpinBox]] = {}
+        for axis, title in (
+            ("P", card.slider_p),
+            ("I", card.slider_i),
+            ("D", card.slider_d),
+        ):
+            axis_spec = specs.get(title or "", {})
+            axis_low = float(axis_spec.get("min", -1e6))
+            axis_high = float(axis_spec.get("max", 1e6))
+            axis_decimals = int(axis_spec.get("decimals", 4))
+            axis_step = abs(float(axis_spec.get("step", 0.0))) or 1e-4
+            safe_row = hbox(spacing=8)
+            min_spin = make_spin(
+                float(previous.get(f"safe_{axis}_min", axis_low)),
+                axis_low,
+                axis_high,
+                digits=axis_decimals,
+                single_step=axis_step,
+            )
+            safe_row.addWidget(min_spin, 1)
+            safe_row.addWidget(make_label(f"{axis} 下限"))
+            max_spin = make_spin(
+                float(previous.get(f"safe_{axis}_max", axis_high)),
+                axis_low,
+                axis_high,
+                digits=axis_decimals,
+                single_step=axis_step,
+            )
+            safe_row.addWidget(max_spin, 1)
+            safe_row.addWidget(make_label("上限"))
+            self.safe_spins[axis] = (min_spin, max_spin)
+            lay.addLayout(safe_row)
 
         time_row = hbox(spacing=8)
         self.settle_spin = make_spin(float(previous.get("settle_s", 4.0)), 0.2, 120.0, " s")
@@ -1172,6 +1091,15 @@ class PidAutoDialog(QDialog):
         search_row.addWidget(self.score_spin, 1)
         search_row.addWidget(make_label("目标评分"))
         lay.addLayout(search_row)
+
+        restart_row = hbox(spacing=8)
+        self.restart_spin = QSpinBox()
+        self.restart_spin.setRange(0, 8)
+        self.restart_spin.setValue(int(previous.get("restarts", 2)))
+        self.restart_spin.setToolTip("局部收敛后在安全范围内随机换起点，0 表示不换")
+        restart_row.addWidget(self.restart_spin, 1)
+        restart_row.addWidget(make_label("随机重启次数（收敛后换起点）"))
+        lay.addLayout(restart_row)
 
         self.estimate = make_label("", "pidTrial")
         self.estimate.setWordWrap(True)
@@ -1199,27 +1127,40 @@ class PidAutoDialog(QDialog):
         ):
             widget.valueChanged.connect(self._update_estimate)
         self.trials_spin.valueChanged.connect(self._update_estimate)
+        self.restart_spin.valueChanged.connect(self._update_estimate)
+        for min_spin, max_spin in self.safe_spins.values():
+            min_spin.valueChanged.connect(self._update_estimate)
+            max_spin.valueChanged.connect(self._update_estimate)
         self._update_estimate()
 
     def _update_estimate(self) -> None:
         trials = int(self.trials_spin.value())
+        restarts = int(self.restart_spin.value())
         seconds = trials * (
             float(self.settle_spin.value()) + float(self.observe_spin.value()) + 0.3
         )
+        safe_text = "、".join(
+            f"{axis} {low.value():g}~{high.value():g}"
+            for axis, (low, high) in self.safe_spins.items()
+        )
         self.estimate.setText(
             f"设定值 {self.base_spin.value():g} → {self.target_spin.value():g} 循环，"
-            f"约 {trials} 轮，预计 {seconds / 60.0:.1f} 分钟（按数据时间计算，暂停会一起暂停）。"
-            f"最多 {trials * 6} 个候选点，无改进时自动缩小步长。"
+            f"约 {trials} 轮、最多 {restarts} 次随机重启，预计 {seconds / 60.0:.1f} 分钟。"
+            f"安全范围：{safe_text}。暂停会冻结当前轮次剩余时间。"
         )
 
     def accept(self) -> None:
         if abs(self.target_spin.value() - self.base_spin.value()) < 1e-9:
             QMessageBox.warning(self, "自动寻优", "目标设定值不能与基线设定值相同。")
             return
+        for axis, (low, high) in self.safe_spins.items():
+            if low.value() >= high.value():
+                QMessageBox.warning(self, "自动寻优", f"{axis} 的安全下限必须小于上限。")
+                return
         super().accept()
 
     def settings(self) -> dict:
-        return {
+        settings = {
             "base_sp": float(self.base_spin.value()),
             "target_sp": float(self.target_spin.value()),
             "settle_s": float(self.settle_spin.value()),
@@ -1227,7 +1168,12 @@ class PidAutoDialog(QDialog):
             "max_trials": int(self.trials_spin.value()),
             "step_pct": float(self.step_spin.value()),
             "target_score": float(self.score_spin.value()),
+            "restarts": int(self.restart_spin.value()),
         }
+        for axis, (low, high) in self.safe_spins.items():
+            settings[f"safe_{axis}_min"] = float(low.value())
+            settings[f"safe_{axis}_max"] = float(high.value())
+        return settings
 
 
 class PidTuneDialog(QDialog):

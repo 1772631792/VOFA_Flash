@@ -44,6 +44,7 @@ class TransportMixin:
         self._sync_param_panel(name)
         self._sync_pid_group()
         self._sync_demo_channel_names()
+        self._sync_auto_pid_card()
         if name == "模拟模式":
             self.demo_enabled = False
             self.set_rx_display_mode("justfloat", announce=False)

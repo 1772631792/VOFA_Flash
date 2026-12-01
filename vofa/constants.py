@@ -8,6 +8,8 @@ from PySide6.QtWidgets import QWidget
 ENGINES = ["JustFloat", "RawData"]
 INTERFACES = ["串口", "UDP", "TCP客户端", "TCP服务端", "模拟模式"]
 DEMO_CHANNELS = 3
+PID_DEMO_CHANNELS = 1  # PID 响应只跑 I0 一路对象，减少每帧采样与曲线绘制量
+PID_SETPOINT_CHANNEL = PID_DEMO_CHANNELS  # PID 模式额外回传一路「设定」
 
 
 def apply_dark_titlebar(window: QWidget, dark: bool) -> bool:

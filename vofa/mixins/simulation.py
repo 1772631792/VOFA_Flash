@@ -5,10 +5,8 @@ import math
 import random
 
 
-from ..constants import DEMO_CHANNELS
+from ..constants import DEMO_CHANNELS, PID_DEMO_CHANNELS, PID_SETPOINT_CHANNEL
 from ..settings import save_setting
-
-PID_SETPOINT_CHANNEL = DEMO_CHANNELS  # PID 模式下回传设定值的通道索引
 
 
 class SimulationMixin:
@@ -22,7 +20,10 @@ class SimulationMixin:
         self._sync_pid_group()
         self._sync_demo_channel_names()
         if mode == "pid":
-            self._pid_states = [self._new_pid_state(ch) for ch in range(DEMO_CHANNELS)]
+            self._pid_states = [
+                self._new_pid_state(ch) for ch in range(PID_DEMO_CHANNELS)
+            ]
+        self._sync_auto_pid_card()
         self._demo_last_step_ms = 0.0
         self.clear_plot()
         for target in self.pages:
@@ -37,11 +38,38 @@ class SimulationMixin:
             2500,
         )
 
+    def _sync_auto_pid_card(self) -> None:
+        """进入模拟模式就把 PID 卡片绑定好；PID 响应时再补滑块与自动卡片。"""
+        panel = getattr(self, "display_panel", None)
+        if panel is None or not hasattr(panel, "ensure_pid_tuning_card"):
+            return
+        if self.interface_name != "模拟模式":
+            panel.set_pid_bind_channels(None)
+            panel.remove_auto_pid_tuning_card()
+            return
+
+        # 手动加入的 PID 卡片也一起绑定，不必用户逐项去选。
+        return_channel = PID_SETPOINT_CHANNEL if self.sim_mode == "pid" else 0
+        panel.set_pid_bind_channels(0, return_channel)
+        panel.bind_pid_cards(0, return_channel)
+        if self.sim_mode != "pid":
+            panel.remove_auto_pid_tuning_card()
+            return
+
+        card = panel.ensure_pid_tuning_card(
+            measure_channel=0,
+            return_setpoint_channel=return_channel,
+            sliders={"setpoint": "目标", "P": "P", "I": "I", "D": "D"},
+        )
+        if not card._auto_active:
+            # 自动寻优对话框默认就按 0 → 2 设定值循环，符合模拟 PID 演示。
+            card._auto_settings = {"base_sp": 0.0, "target_sp": 2.0}
+
     def generate_demo_data(self) -> None:
         if self.sim_mode == "pid":
             self._sync_pid_gains()
         rate = self.demo_rate_combo.int_value()
-        channels = DEMO_CHANNELS
+        channels = PID_DEMO_CHANNELS if self.sim_mode == "pid" else DEMO_CHANNELS
         per_frame = rate / 30.0
         frames = int(per_frame) + (1 if self._demo_remainder_add(per_frame) else 0)
         if frames <= 0:
@@ -73,24 +101,27 @@ class SimulationMixin:
                 value += random.gauss(0.0, 0.006)
                 values.append(value)
             if self.sim_mode == "pid":
-                # 设定值随数据帧一起回传，便于绘图、绑定与稳态偏差计算
+                # 只回传一路设定值，供 PID 卡片绑定与右侧变量栏查看
                 values.append(float(self._pid_target))
             self.append_values(values, from_demo=True)
 
     def _sync_demo_channel_names(self) -> None:
-        """PID 模式把第 4 路命名为「设定」，其它模式恢复默认名。"""
-        if PID_SETPOINT_CHANNEL >= len(self.channel_names):
+        """PID 模式把第 2 路命名为「设定」，其它模式恢复默认名。"""
+        index = PID_SETPOINT_CHANNEL
+        if index >= len(self.channel_names):
             return
+        default = f"I{index}"
         wanted = (
             "设定"
             if self.interface_name == "模拟模式" and self.sim_mode == "pid"
-            else f"I{PID_SETPOINT_CHANNEL}"
+            else default
         )
-        if self.channel_names[PID_SETPOINT_CHANNEL] == wanted:
-            return
-        self.channel_names[PID_SETPOINT_CHANNEL] = wanted
+        current = self.channel_names[index]
+        if current == wanted or current not in (default, "设定"):
+            return  # 用户自定义过名字就不要覆盖
+        self.channel_names[index] = wanted
         for page in self.pages:
-            page.set_channel_name(PID_SETPOINT_CHANNEL, wanted)
+            page.set_channel_name(index, wanted)
         self._update_channel_rows()
 
     @staticmethod
@@ -201,7 +232,7 @@ class SimulationMixin:
             if item.kind == "slider" and item.group == self._pid_group
         ]
         specs = (
-            ("目标", self._pid_target, 0.0, 10.0),
+            ("目标", self._pid_target, 0.0, 2.0),
             ("P", self._pid_gains[0], 0.0, 3.0),
             ("I", self._pid_gains[1], 0.0, 5.0),
             ("D", self._pid_gains[2], 0.0, 2.0),
