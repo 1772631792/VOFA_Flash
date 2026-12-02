@@ -5,7 +5,7 @@ from unittest.mock import patch
 import pytest
 from PySide6.QtWidgets import QDialog, QMessageBox
 
-from vofa.constants import PID_SETPOINT_CHANNEL
+from vofa.constants import PID_SETPOINT_CHANNEL, UI_TICK_MS
 from vofa.ui.pid_tune import PidAutoDialog, PidTuningCard
 
 
@@ -116,3 +116,12 @@ def test_entering_sim_mode_binds_existing_pid_card(window):
 
     assert card.measure_channel == 0
     assert card.return_setpoint_channel == 0
+
+
+def test_demo_samples_follow_ui_tick(window):
+    before = window.sample_index
+    window.generate_demo_data()
+    added = window.sample_index - before
+
+    # 默认采样率 1000Hz，按 16ms 刷新节拍每批约 16 个点
+    assert abs(added - 1000 * UI_TICK_MS / 1000.0) <= 1

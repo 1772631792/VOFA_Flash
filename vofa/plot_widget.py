@@ -5,7 +5,7 @@
 - 右上角半透明图例，随通道名称 / 颜色 / 可见性实时刷新。
 - 暂停后鼠标移入显示十字游标和数值读数面板（含相对时间），运行中保持画布干净。
 - 默认自动跟随：X 跟随最新数据窗口（连续记录时只跟随最近一段）、Y 贴合可见数据；
-  滚轮缩放只改窗口宽度并继续跟随，拖动平移才冻结视图，双击波形恢复跟随。
+  滚轮只缩放纵轴，Ctrl + 滚轮只缩放横轴并继续跟随，拖动平移才冻结视图，双击波形恢复跟随。
 """
 
 from __future__ import annotations
@@ -34,8 +34,8 @@ def _font(family: str, size: int, bold: bool = False) -> QFont:
 
 MAX_CHANNELS = 8
 DT_MS = 1.0
-X_RANGE_TOL = 0.08  # X 范围变化小于当前跨度 8% 时不重设，放大后跟随仍流畅
-DISPLAY_POINTS = 1200
+X_RANGE_TOL = 0.01  # X 范围变化小于当前跨度 1% 时才跳过，跟随更连续
+DISPLAY_POINTS = 240  # 默认约 240ms 视窗，30~50Hz 信号也能看清周期
 Y_SMOOTH = 0.45
 
 FFT_WINDOWS = {
@@ -467,6 +467,8 @@ class PlotPage(pg.PlotWidget):
             self._np_buffers[i][size] = value
         self._np_times[size] = float(t_ms)
         self._np_size = size + 1
+        if not self.has_data and hasattr(self, "hint"):
+            self.hint.hide()  # 首帧到达后立即隐藏「等待数据…」
         self.has_data = True
 
     def clear_data(self) -> None:
@@ -591,16 +593,22 @@ class PlotPage(pg.PlotWidget):
     # ---------- Auto ----------
     def set_auto_scale(self, enabled: bool) -> None:
         enabled = bool(enabled)
-        if enabled == self.auto_scale:
-            return
-        self.auto_scale = enabled
-        self._y_range = None
-        self._x_range = None
         if enabled:
+            # 与双击波形一致：即使当前已是 Auto，也重置手动缩放/平移状态
+            self.auto_scale = True
             self.follow_latest = True
             self._follow_span_ms = None
             self._last_manual_span = None
+            self._y_range = None
+            self._x_range = None
+            self._last_draw_fingerprint = None
             self.refresh()
+            return
+        if not self.auto_scale:
+            return
+        self.auto_scale = False
+        self._y_range = None
+        self._x_range = None
 
     def _on_manual_range(self, *_args) -> None:
         """滚轮缩放只改窗口宽度、继续跟随；拖动平移才真正解冻 X 视图。"""
@@ -743,7 +751,7 @@ class PlotPage(pg.PlotWidget):
         if (
             self._last_mouse is not None
             and self._readout.isVisible()
-            and time.monotonic() - self._readout_refresh_at >= 0.04
+            and time.monotonic() - self._readout_refresh_at >= 0.02
         ):
             self._readout_refresh_at = time.monotonic()
             self._update_cursor_readout(self._last_mouse)
@@ -1286,6 +1294,38 @@ class PlotPage(pg.PlotWidget):
             ev.accept()
             return
         super().mouseDoubleClickEvent(ev)
+
+    def wheelEvent(self, ev) -> None:  # noqa: N802
+        """普通滚轮只缩放纵轴；Ctrl + 滚轮只缩放横轴并继续跟随。"""
+        delta = ev.angleDelta().y()
+        if delta == 0:
+            super().wheelEvent(ev)
+            return
+
+        vb = self.getPlotItem().getViewBox()
+        view_pos = vb.mapSceneToView(self.mapToScene(ev.position().toPoint()))
+        center = (float(view_pos.x()), float(view_pos.y()))
+        factor = 0.85 if delta > 0 else 1.0 / 0.85
+
+        if ev.modifiers() & Qt.ControlModifier:
+            vb.scaleBy((factor, 1.0), center=center)
+            (x0, x1), _ = vb.viewRange()
+            span = x1 - x0
+            self._follow_span_ms = span
+            self._last_manual_span = span
+            self.follow_latest = True
+            self._x_range = (x0, x1)
+        else:
+            vb.scaleBy((1.0, factor), center=center)
+            (x0, x1), (y0, y1) = vb.viewRange()
+            self._y_range = (y0, y1)
+            if self.follow_latest and self._follow_span_ms is None:
+                self._follow_span_ms = x1 - x0
+
+        self.auto_scale = False
+        self.autoScaleRequested.emit(False)
+        self.refresh()
+        ev.accept()
 
     def contextMenuEvent(self, ev) -> None:
         self._hide_cursor_readout()

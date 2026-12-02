@@ -316,6 +316,17 @@ class PlotsMixin:
         eye.setChecked(bool(visible))
         eye.blockSignals(False)
 
+    def force_auto_scale(self) -> None:
+        """Auto 按钮始终表示「重新适配」，不再切换成关闭状态。"""
+        self.auto_label.blockSignals(True)
+        self.auto_label.setChecked(True)
+        self.auto_label.blockSignals(False)
+        page = self.current_page()
+        if page is None:
+            return
+        page.set_auto_scale(True)
+        self._sync_auto_label_from_page(page)
+
     def toggle_auto_scale(self, checked: bool) -> None:
         page = self.current_page()
         if page is None:

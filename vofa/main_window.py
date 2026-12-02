@@ -55,7 +55,9 @@ from PySide6.QtWidgets import (
 from .constants import (
     ENGINES,
     INTERFACES,
+    LEGACY_DISPLAY_POINTS,
     PID_DEMO_CHANNELS,
+    UI_TICK_MS,
     apply_dark_titlebar,
 )
 from .settings import (
@@ -153,7 +155,11 @@ class MainWindow(
         self.total_tx = 0
         self.sample_index = 0
         self.dt_ms = load_setting("plot/dt_ms", DT_MS, float)
-        self.display_points = load_setting("plot/display_points", DISPLAY_POINTS, int)
+        points = load_setting("plot/display_points", DISPLAY_POINTS, int)
+        if points == LEGACY_DISPLAY_POINTS:
+            points = DISPLAY_POINTS
+            save_setting("plot/display_points", points)
+        self.display_points = points
         self.channel_count = 0
         self.last_values = [0.0] * MAX_CHANNELS
         self.gains = [1.0] * MAX_CHANNELS
@@ -217,8 +223,9 @@ class MainWindow(
         )
 
         self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.on_tick)
-        self.timer.start(30)
+        self.timer.start(UI_TICK_MS)
 
         self.port_timer = QTimer(self)
         self.port_timer.timeout.connect(lambda: self.refresh_ports(silent=True))
@@ -376,7 +383,7 @@ class MainWindow(
         demo_page = QWidget()
         dp = hbox(spacing=6)
         self.demo_rate_combo = _NumberCombo(
-            ["100", "200", "500", "1000", "2000"], "500"
+            ["100", "200", "500", "1000", "2000"], "1000"
         )
         self.demo_rate_combo.setFixedWidth(70)
         self.demo_rate_combo.setToolTip("模拟数据采样率：下拉选择，或双击直接输入")
@@ -738,9 +745,9 @@ class MainWindow(
         self.auto_label.setCheckable(True)
         self.auto_label.setChecked(True)
         self.auto_label.setToolTip(
-            "Auto：自动适配 X/Y 轴范围（滚轮缩放只改宽度仍跟随，拖动冻结，双击波形恢复）"
+            "Auto：点击即重新适配 X/Y 并跟随最新；滚轮调纵轴，Ctrl+滚轮调横轴，拖动冻结，双击波形恢复"
         )
-        self.auto_label.toggled.connect(self.toggle_auto_scale)
+        self.auto_label.clicked.connect(self.force_auto_scale)
         stat_l.addWidget(self.auto_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.stat_bar.setLayout(stat_l)
@@ -777,7 +784,7 @@ class MainWindow(
         self.rx_mode_btn.setObjectName("rxModeBtn")
         self.rx_mode_btn.setFixedHeight(28)
         self.rx_mode_btn.setMinimumWidth(118)
-        self.rx_mode_btn.setToolTip("切换接收日志显示：Abc / Hex / JustFloat")
+        self.rx_mode_btn.setToolTip("切换收发日志显示：Abc / Hex / JustFloat")
         self.rx_mode_btn.clicked.connect(self.cycle_rx_mode)
         tools.addWidget(self.rx_mode_btn)
 
@@ -785,7 +792,7 @@ class MainWindow(
         clear_log_btn.setObjectName("flatTool")
         clear_log_btn.setIcon(icon("trash", 20, ICON_NEUTRAL))
         clear_log_btn.setIconSize(QSize(20, 20))
-        clear_log_btn.setToolTip("清空接收日志")
+        clear_log_btn.setToolTip("清空收发日志")
         clear_log_btn.clicked.connect(self.clear_log)
         tools.addWidget(clear_log_btn)
 
@@ -851,7 +858,7 @@ class MainWindow(
         save_log_btn.setObjectName("flatTool")
         save_log_btn.setIcon(icon("docs", 20, ICON_NEUTRAL))
         save_log_btn.setIconSize(QSize(20, 20))
-        save_log_btn.setToolTip("保存接收日志")
+        save_log_btn.setToolTip("保存收发日志")
         save_log_btn.clicked.connect(self.save_log)
         tools.addWidget(save_log_btn)
 
@@ -866,7 +873,7 @@ class MainWindow(
 
         self.rx_text = LogTextEdit()
         self.rx_text.setReadOnly(True)
-        self.rx_text.setPlaceholderText("这里显示接收日志 / 解析结果 / RawData 十六进制数据……")
+        self.rx_text.setPlaceholderText("这里显示收发日志 / 解析结果 / RawData 十六进制数据……")
         self.rx_text.setMinimumHeight(118)
         self.rx_text.setMaximumBlockCount(4000)
         self.rx_text.setToolTip("Ctrl + 滚轮调整日志字号")

@@ -5,7 +5,12 @@ import math
 import random
 
 
-from ..constants import DEMO_CHANNELS, PID_DEMO_CHANNELS, PID_SETPOINT_CHANNEL
+from ..constants import (
+    DEMO_CHANNELS,
+    PID_DEMO_CHANNELS,
+    PID_SETPOINT_CHANNEL,
+    UI_TICK_MS,
+)
 from ..settings import save_setting
 
 
@@ -70,7 +75,7 @@ class SimulationMixin:
             self._sync_pid_gains()
         rate = self.demo_rate_combo.int_value()
         channels = PID_DEMO_CHANNELS if self.sim_mode == "pid" else DEMO_CHANNELS
-        per_frame = rate / 30.0
+        per_frame = rate * UI_TICK_MS / 1000.0
         frames = int(per_frame) + (1 if self._demo_remainder_add(per_frame) else 0)
         if frames <= 0:
             return
@@ -85,20 +90,18 @@ class SimulationMixin:
             values = []
             for ch in range(channels):
                 if self.sim_mode == "sine":
-                    freq = 0.8 + ch * 0.5
+                    # 正弦模式只画干净的正弦；30Hz 起，通道间错开便于区分
+                    freq = 30.0 + ch * 10.0
                     phase = ch * 0.9
-                    value = (
-                        2.0 * math.sin(2 * math.pi * freq * t + phase)
-                        + 0.18 * math.sin(2 * math.pi * 9.0 * t)
-                        + ch * 0.6
-                    )
+                    value = 2.0 * math.sin(2 * math.pi * freq * t + phase) + ch * 0.6
                 elif self.sim_mode == "pid":
                     # 真实闭环：每个采样点跑一步 PID + 对象积分
                     value = self._pid_step(step, ch)
                 else:
                     value = self._demo_response(local_t, ch)
-                # 微小随机噪声：模拟真实采样抖动，不依赖外部数据源
-                value += random.gauss(0.0, 0.006)
+                # 阶跃 / PID 保留微小噪声模拟真实采样抖动；正弦模式保持平滑
+                if self.sim_mode != "sine":
+                    value += random.gauss(0.0, 0.006)
                 values.append(value)
             if self.sim_mode == "pid":
                 # 只回传一路设定值，供 PID 卡片绑定与右侧变量栏查看

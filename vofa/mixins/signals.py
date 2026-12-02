@@ -230,6 +230,31 @@ class SignalsMixin:
             .replace("\n", " ⏎ ")
         )
 
+    def _format_tx_payload(self, data: bytes) -> str:
+        """按当前日志显示模式渲染 TX 数据。
+
+        JustFloat 模式下只解析带合法帧尾的浮点帧，普通命令帧回退 Hex，
+        避免把 Modbus 等命令字节误当成浮点数。
+        """
+        mode = getattr(self, "rx_display_mode", "hex")
+        if mode == "hex":
+            return data.hex(" ").upper()
+        if mode == "justfloat":
+            if (
+                len(data) > len(JUSTFLOAT_TAIL)
+                and len(data) % 4 == 0
+                and data[-len(JUSTFLOAT_TAIL) :] == JUSTFLOAT_TAIL
+            ):
+                count = (len(data) - len(JUSTFLOAT_TAIL)) // 4
+                values = list(struct.unpack("<" + "f" * count, data[:-4]))
+                return self._format_justfloat(values, tail=True)
+            return data.hex(" ").upper()
+        return (
+            data.decode(self.encoding, errors="replace")
+            .replace("\r", "")
+            .replace("\n", " ⏎ ")
+        )
+
     def _log_visible(self, kind: str) -> bool:
         if kind == "rx" and self.filter_tx:
             return False
@@ -253,11 +278,11 @@ class SignalsMixin:
     def clear_log(self) -> None:
         self.log_lines.clear()
         self.rx_text.clear()
-        self.statusBar().showMessage("接收日志已清空", 2000)
+        self.statusBar().showMessage("收发日志已清空", 2000)
 
     def save_log(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
-            self, "保存接收日志", "vofa_log.txt", "文本文件 (*.txt);;所有文件 (*.*)"
+            self, "保存收发日志", "vofa_log.txt", "文本文件 (*.txt);;所有文件 (*.*)"
         )
         if not path:
             return

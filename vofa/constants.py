@@ -8,6 +8,8 @@ from PySide6.QtWidgets import QWidget
 ENGINES = ["JustFloat", "RawData"]
 INTERFACES = ["串口", "UDP", "TCP客户端", "TCP服务端", "模拟模式"]
 DEMO_CHANNELS = 3
+UI_TICK_MS = 16  # 主刷新节拍：约 60Hz，波形跟随更接近商业串口示波器
+LEGACY_DISPLAY_POINTS = 1200  # 旧版本默认视窗，升级时迁移到更清爽的 DISPLAY_POINTS
 PID_DEMO_CHANNELS = 1  # PID 响应只跑 I0 一路对象，减少每帧采样与曲线绘制量
 PID_SETPOINT_CHANNEL = PID_DEMO_CHANNELS  # PID 模式额外回传一路「设定」
 

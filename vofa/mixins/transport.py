@@ -409,7 +409,7 @@ class TransportMixin:
         ]
         self.rx_mode_btn.setText(label)
         self.rx_mode_btn.setToolTip(
-            f"接收显示：{label}（点击切换为 {RX_DISPLAY_LABELS[next_mode]}）"
+            f"日志显示：{label}（点击切换为 {RX_DISPLAY_LABELS[next_mode]}）"
         )
 
     def cycle_rx_mode(self) -> None:
@@ -427,7 +427,7 @@ class TransportMixin:
         self._sync_rx_mode_ui()
         if changed and announce:
             self.statusBar().showMessage(
-                f"接收显示：{RX_DISPLAY_LABELS[mode]}", 2000
+                f"日志显示：{RX_DISPLAY_LABELS[mode]}", 2000
             )
 
     def set_encoding(self, label: str, codec: str) -> None:
@@ -469,11 +469,11 @@ class TransportMixin:
             if not self.worker.send(payload):
                 QMessageBox.information(self, "发送失败", "接口尚未就绪，请检查连接")
                 return
-            shown = payload.hex(" ").upper() if (self.hex_mode or is_format) else text
+            shown = self._format_tx_payload(payload)
             self.log_rx("[tx] " + shown, kind="tx")
             self.statusBar().showMessage(f"已发送 {len(payload)} 字节", 3000)
         else:
-            shown = payload.hex(" ").upper() if (self.hex_mode or is_format) else text
+            shown = self._format_tx_payload(payload)
             self.log_rx("[tx] " + shown, kind="tx")
             self.statusBar().showMessage(
                 f"模拟模式已发出 {len(payload)} 字节（仅回显，接串口后真实下发）", 3000
@@ -484,7 +484,7 @@ class TransportMixin:
         """直接发送已组好的字节帧（命令面板使用）。"""
         if not payload:
             return
-        shown = payload.hex(" ").upper()
+        shown = self._format_tx_payload(payload)
         if self.worker is not None:
             if not self.worker.send(payload):
                 QMessageBox.information(self, "发送失败", "接口尚未就绪，请检查连接")
